@@ -49,7 +49,7 @@ function menu() {
         { role: "hideOthers" },
         { role: "showAll" },
         { type: "separator" },
-        { role: "quit", label: labels.quit },
+        { role: "quit", label: labels.quit, accelerator: "Command+Q" },
       ],
     },
     {
@@ -57,8 +57,6 @@ function menu() {
       submenu: [
         { label: labels.add, enabled: !workspace.error, action: "add", accelerator: "Command+O" },
         { label: labels.refresh, enabled: !workspace.error, action: "refresh", accelerator: "Command+R" },
-        { type: "separator" },
-        { role: "close" },
       ],
     },
     {
