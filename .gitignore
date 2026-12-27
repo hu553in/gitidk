@@ -1,0 +1,10 @@
+node_modules/
+.hutch/
+build/
+artifacts/
+dist/
+.DS_Store
+*.app/
+*.zip
+.cottontail-tmp/
+*.tsbuildinfo

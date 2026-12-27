@@ -1,0 +1,473 @@
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import { QueryClientProvider, useIsMutating, useMutation, useQueries, useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Resizable, ResizablePanel, ResizableHandle } from "@ui-sdk/react/resizable";
+import { Toolbar, ToolbarButton } from "@ui-sdk/react/toolbar";
+import { Menu } from "@ui-sdk/react/menu";
+import { useShortcut } from "@ui-sdk/react/shortcuts";
+import { Add01Icon, Folder01Icon } from "@hugeicons/core-free-icons";
+import { labels } from "../labels";
+import { clampSidebar, diffMin, dividerWidth, sidebarMax, sidebarMin } from "../sizing";
+import type { Command, Selection, Workspace, Update, Target } from "../model";
+import { api, client, send, refresh, signals, statusQuery, message } from "./api";
+import { Repository, Chevron } from "./Sidebar";
+import { ActionsMenu, More } from "./ActionsMenu";
+import { afterEdit, dirty, fileOf, folded, layout, leaf, parent, type Layout } from "./state";
+import { Problem, Tool, Icon } from "./controls";
+import { Palette, folds } from "./Palette";
+import { DiffPane } from "./Diff";
+import { sidebarFocusTarget, type Callbacks } from "./operations";
+import "./style.css";
+
+function App() {
+  const q = useQuery({ queryKey: ["workspace"], queryFn: () => api.workspace() });
+  const error = q.error?.message ?? q.data?.error;
+  if (error)
+    return (
+      <div className="empty">
+        <div className="absolute inset-x-0 top-0 h-12 electrobun-webkit-app-region-drag" />
+        <h2>Could not load settings</h2>
+        <div className="max-w-[80vw]">
+          <Problem text={error} />
+        </div>
+        <p>Check the settings file, then reopen GitIDK.</p>
+      </div>
+    );
+  return q.data ? <WindowUI workspace={q.data} /> : null;
+}
+
+function watchSize(resize: () => void) {
+  window.addEventListener("resize", resize);
+  return () => window.removeEventListener("resize", resize);
+}
+
+function Split({
+  savedWidth,
+  save,
+  children: [sidebar, detail],
+}: {
+  savedWidth?: number;
+  save: (width: number) => void;
+  children: [ReactNode, ReactNode];
+}) {
+  const space = useSyncExternalStore(watchSize, () => window.innerWidth - dividerWidth);
+  const [initialWidth] = useState(() =>
+    Math.round(savedWidth ?? Math.min(460, Math.max(345, window.innerWidth * 0.34))),
+  );
+  const [preferred, setPreferred] = useState(initialWidth);
+  const [draft, setDraft] = useState<number>();
+  const start = clampSidebar(preferred, space);
+  const pct = (clampSidebar(draft ?? preferred, space) / space) * 100;
+
+  function commit(width: number) {
+    if (width === preferred) return;
+    setPreferred(width);
+    save(width);
+  }
+
+  return (
+    <Resizable
+      className="frame"
+      layout={[pct, 100 - pct]}
+      onLayoutChange={([percent], details) => {
+        if (details.reason === "resize") return details.cancel();
+        const width = (space * percent) / 100;
+        // The SDK must see this move before it can undo it on Escape in the same frame.
+        flushSync(() => setDraft(Math.round(width) === start ? undefined : width));
+      }}
+      onLayoutCommit={([percent], details) => {
+        setDraft(undefined);
+        if (details.event?.type === "pointercancel") return;
+        const width = Math.round((space * percent) / 100);
+        if (width !== start) commit(width);
+      }}
+      onClickCapture={function preventRepeatAction(event) {
+        if (
+          event.detail > 1 &&
+          (event.target as Element).closest(".file button, .move, .tool, .commit-row button")
+        )
+          event.stopPropagation();
+      }}
+    >
+      {sidebar}
+      <ResizableHandle
+        className="divider"
+        style={{ width: dividerWidth }}
+        aria-label="Resize sidebar"
+        onDoubleClick={(event) => {
+          event.preventDefault();
+          commit(initialWidth);
+        }}
+      />
+      {detail}
+    </Resizable>
+  );
+}
+
+function WindowUI({ workspace }: { workspace: Workspace }) {
+  const { repos, view } = workspace;
+  const results = useQueries({ queries: repos.map(statusQuery) });
+  const [selected, select] = useState<Selection | null>(null);
+  const [panels, setPanels] = useState<Record<string, Layout>>({});
+  const [groups, setGroups] = useState<Record<string, boolean>>({});
+  const [errors, setErrors] = useState<Record<string, string | undefined>>({});
+  const [palette, setPalette] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const added = useRef(new Set<string>());
+  const config = useMutation({
+    scope: { id: "settings" },
+    mutationFn: (change: Update) => api.update(change),
+    onSuccess: (next, change) => {
+      if ("remove" in change) {
+        const removed = new Set(change.remove);
+        for (const root of removed) {
+          client.removeQueries({ queryKey: ["git", root] });
+          added.current.delete(root);
+        }
+        select((sel) => (sel && removed.has(sel.root) ? null : sel));
+        setErrors((e) => Object.fromEntries(Object.entries(e).filter(([root]) => !removed.has(root))));
+      }
+      if ("toggle" in change && change.toggle === "hide_clean_repos") added.current.clear();
+      if ("add" in change) {
+        const fresh = next.repos.filter((r) => !repos.includes(r));
+        added.current = new Set(fresh);
+        setPanels((p) => ({ ...p, ...Object.fromEntries(fresh.map((r) => [r, { ...folded, open: true }])) }));
+        setGroups((g) => ({ ...g, ...Object.fromEntries(fresh.map((r) => [parent(r), false])) }));
+      }
+      client.setQueryData(["workspace"], next);
+    },
+    onError: (e) => setNotice(message(e)),
+  });
+  const update = config.mutate;
+  const entries = results.map(({ data, error, isPending }, i) => ({
+    root: repos[i],
+    status: error ? undefined : data,
+    error,
+    isPending,
+  }));
+  const visible = entries.filter(
+    ({ root, status }) => !view.hide_clean_repos || errors[root] || !status || dirty(status) || drafts[root],
+  );
+  const folders = Map.groupBy(visible, ({ root }) => (view.group_by_parent ? parent(root) : ""));
+  const loading = entries.some((e) => e.isPending);
+  const failed = entries.some((e) => e.error);
+  const newlyHidden = entries.some(
+    ({ root, status }) => added.current.has(root) && status && view.hide_clean_repos && !dirty(status),
+  );
+  const statusFor = (root: string) => entries[repos.indexOf(root)]?.status;
+  const selectedStatus = selected && statusFor(selected.root);
+  const file = selected && selectedStatus && fileOf(selectedStatus, selected);
+  const target: Target | undefined =
+    selected && file ? { root: selected.root, side: selected.side, file } : undefined;
+  const editing = useIsMutating({ mutationKey: ["edit", selected?.root] }) > 0;
+  useEffect(() => {
+    if (selectedStatus && !file && !editing) select((current) => (current === selected ? null : current));
+  }, [selected, selectedStatus, file, editing]);
+
+  const callbacks: Callbacks = {
+    notify: (root, text) => {
+      setErrors((e) => ({ ...e, [root]: text }));
+      if (text) setPanels((p) => ({ ...p, [root]: { ...(p[root] ?? folded), open: true } }));
+    },
+    updated: (action, before, after) => {
+      if (!selected || (action.kind !== "files" && action.kind !== "region")) return;
+      const { root, side } = action.kind === "files" ? action : action.target;
+      if (selected.root !== root || selected.side !== side) return;
+      const files = action.kind === "files" ? action.files : [action.target.file];
+      const next = afterEdit(selected, files, before, after, { tree: view.file_tree });
+      select((current) => (current === selected ? next : current));
+    },
+  };
+
+  function run(cmd: Command) {
+    switch (cmd) {
+      case "add":
+        update({ add: true });
+        return;
+      case "refresh":
+        void refresh();
+        return;
+      case "quit":
+        send.quit(true);
+        return;
+      case "group_by_parent":
+      case "file_tree":
+      case "hide_clean_repos":
+        update({ toggle: cmd });
+        return;
+      case "none":
+        setGroups({});
+        setPanels({});
+        return;
+      default: {
+        setGroups({});
+        const pendingLayout = { ...folded };
+        const next: Record<string, Layout> = {};
+        for (const { root, isPending, status } of entries) {
+          next[root] = isPending ? pendingLayout : layout(cmd, status);
+          if (!isPending) continue;
+          void client.fetchQuery(statusQuery(root)).then(
+            (s) => setPanels((p) => (p[root] === pendingLayout ? { ...p, [root]: layout(cmd, s) } : p)),
+            () => {},
+          );
+        }
+        setPanels(next);
+      }
+    }
+  }
+  useShortcut("mod+k", () => setPalette(true));
+  useEffect(() => {
+    signals.command = run;
+    return () => {
+      delete signals.command;
+    };
+  });
+  useEffect(() => {
+    let last = Date.now();
+    function onFocus() {
+      if (Date.now() - last > 2500) void refresh();
+      last = Date.now();
+    }
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+  return (
+    <>
+      <Split savedWidth={workspace.width} save={(width) => update({ width })}>
+        <ResizablePanel id="sidebar" minSize={`${sidebarMin}px`} maxSize={`${sidebarMax}px`}>
+          <aside className="sidebar">
+            <header className="titlebar electrobun-webkit-app-region-drag">
+              <h1 className="truncate">GitIDK</h1>
+              <div className="flex gap-2 items-center electrobun-webkit-app-region-no-drag">
+                <button
+                  type="button"
+                  className="hotkey"
+                  title="Open command palette"
+                  aria-label="Open command palette"
+                  onClick={() => setPalette(true)}
+                >
+                  ⌘K
+                </button>
+                <Tool
+                  icon={Add01Icon}
+                  label={labels.add}
+                  onClick={() => run("add")}
+                  disabled={config.isPending}
+                />
+              </div>
+            </header>
+            <Toolbar aria-label="Expand or collapse repositories" className="folds">
+              {folds.map(({ value, label, icon, short }) => (
+                <ToolbarButton key={value} title={label} onClick={() => run(value)}>
+                  <Icon icon={icon} />
+                  {short}
+                </ToolbarButton>
+              ))}
+            </Toolbar>
+            <Menu>
+              <div className="tree">
+                {notice && <Problem text={notice} onClose={() => setNotice("")} />}
+                {newlyHidden && (
+                  <button type="button" className="show-hidden" onClick={() => run("hide_clean_repos")}>
+                    Repositories added · {labels.showClean}
+                  </button>
+                )}
+                {repos.length > 0 && !visible.length && !newlyHidden && (
+                  <div className="sidebar-empty">
+                    No repositories with changes
+                    <button type="button" onClick={() => run("hide_clean_repos")}>
+                      {labels.showClean}
+                    </button>
+                  </div>
+                )}
+                {[...folders].map(([folder, rows]) => (
+                  <div key={folder} className={folder ? "folder" : ""}>
+                    {folder && (
+                      <div className="group">
+                        <button
+                          type="button"
+                          className="flex items-center flex-1 min-w-0 h-full gap-1.5"
+                          title={folder}
+                          aria-expanded={!groups[folder]}
+                          onClick={(e) => {
+                            const fold = !groups[folder];
+                            setGroups(
+                              e.altKey
+                                ? Object.fromEntries([...folders.keys()].map((k) => [k, fold]))
+                                : { ...groups, [folder]: fold },
+                            );
+                          }}
+                        >
+                          <Chevron open={!groups[folder]} />
+                          <Icon icon={Folder01Icon} />
+                          <span className="truncate">{leaf(folder) || folder}</span>
+                          <span className="group-count">{rows.length}</span>
+                        </button>
+                        <More group={folder} />
+                      </div>
+                    )}
+                    {!groups[folder] &&
+                      rows.map(({ root, status, error }) => {
+                        const panel = panels[root] ?? folded;
+                        return (
+                          <Repository
+                            key={root}
+                            root={root}
+                            status={status}
+                            error={error?.message || errors[root]}
+                            dismiss={!error ? () => callbacks.notify(root) : undefined}
+                            layout={panel}
+                            tree={view.file_tree}
+                            selected={selected?.root === root ? selected : null}
+                            select={select}
+                            draft={drafts[root] ?? ""}
+                            setDraft={(text) =>
+                              setDrafts((d) => {
+                                if (!text && d[root] !== drafts[root]) return d;
+                                return { ...d, [root]: text };
+                              })
+                            }
+                            callbacks={callbacks}
+                            toggle={(part, event) => {
+                              const keys = event.altKey ? visible.map((e) => e.root) : [root];
+                              const value = !panel[part];
+                              setPanels((p) => ({
+                                ...p,
+                                ...Object.fromEntries(
+                                  keys.map((k) => [k, { ...(p[k] ?? folded), [part]: value }]),
+                                ),
+                              }));
+                            }}
+                          />
+                        );
+                      })}
+                  </div>
+                ))}
+              </div>
+              <ActionsMenu
+                repos={repos}
+                statusFor={statusFor}
+                remove={(remove) => update({ remove })}
+                callbacks={callbacks}
+              />
+            </Menu>
+          </aside>
+        </ResizablePanel>
+        <ResizablePanel className="detail" minSize={`${diffMin}px`}>
+          {target && selectedStatus ? (
+            <DiffPane
+              key={JSON.stringify(selected)}
+              target={target}
+              status={selectedStatus}
+              collapsed={view.collapse_unchanged}
+              toggle={() => update({ toggle: "collapse_unchanged" })}
+              close={() => {
+                sidebarFocusTarget(target.root)?.focus({ preventScroll: true });
+                select(null);
+              }}
+              callbacks={callbacks}
+            />
+          ) : (
+            <Empty
+              count={repos.length}
+              loading={loading}
+              failed={failed}
+              changes={entries.reduce(
+                (n, { status }) => n + (status?.staged.length ?? 0) + (status?.changes.length ?? 0),
+                0,
+              )}
+              add={() => run("add")}
+            />
+          )}
+        </ResizablePanel>
+      </Split>
+      <Palette open={palette} setOpen={setPalette} execute={run} view={view} />
+    </>
+  );
+}
+
+const emptyTitles = {
+  add: "Add a repository",
+  select: "Select a file",
+  checking: "Checking repositories…",
+  error: "Could not check all repositories",
+  clean: "No changes to review",
+};
+
+function emptyState(count: number, changes: number, loading: boolean, failed: boolean) {
+  if (!count) return "add";
+  if (changes) return "select";
+  if (loading) return "checking";
+  if (failed) return "error";
+  return "clean";
+}
+
+function Empty({
+  count,
+  loading,
+  failed,
+  changes,
+  add,
+}: {
+  count: number;
+  loading: boolean;
+  failed: boolean;
+  changes: number;
+  add: () => void;
+}) {
+  const state = emptyState(count, changes, loading, failed);
+  const neutral = state === "checking" || state === "error";
+  return (
+    <div className="empty">
+      <div className="absolute inset-x-0 top-0 h-12 electrobun-webkit-app-region-drag" />
+      <svg
+        aria-hidden="true"
+        width="70"
+        height="70"
+        viewBox="0 0 64 64"
+        stroke="currentColor"
+        fill="none"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="3.5"
+      >
+        <path d="M18 19V45M18 44c0-12 26-7 26-18" />
+        <circle cx="18" cy="13" r="6" />
+        <circle cx="18" cy="51" r="6" />
+        <circle cx="44" cy="17" r="11" stroke="none" fill={neutral ? "currentColor" : "#5386b1"} />
+        {state === "clean" && <path d="m39 17 3.5 3.5 6.5-7" stroke="#e0f0ff" strokeWidth="2.5" />}
+        {state === "add" && <path d="M44 12v10m-5-5h10" stroke="#e0f0ff" strokeWidth="2.5" />}
+      </svg>
+      <h2>{emptyTitles[state]}</h2>
+      {state === "add" ? (
+        <button type="button" className="primary" onClick={add}>
+          {labels.add}
+        </button>
+      ) : (
+        <p>
+          {count} {count === 1 ? "repository" : "repositories"}
+          {changes > 0 && `  ·  ${changes} ${changes === 1 ? "change" : "changes"}`}
+        </p>
+      )}
+    </div>
+  );
+}
+
+if (import.meta.env.MODE !== "development") {
+  document.addEventListener("contextmenu", (event) => {
+    const target = event.composedPath()[0];
+    if (target instanceof HTMLElement) {
+      if (target.isContentEditable || target.closest("input, textarea")) return;
+      if (target.closest("[data-line], .problem pre") && window.getSelection()?.toString()) return;
+    }
+    event.preventDefault();
+  });
+}
+
+createRoot(document.getElementById("root")!).render(
+  <QueryClientProvider client={client}>
+    <App />
+  </QueryClientProvider>,
+);

@@ -1,0 +1,431 @@
+import { afterEach, beforeEach, test, expect, setDefaultTimeout } from "bun:test";
+import { chmod, mkdtemp, realpath, rm, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { trimPatchContext } from "@pierre/diffs";
+import { branches, commitHash, edit, git, patch, push, status } from "../src/git";
+import { regions } from "../src/regions";
+import { rev } from "../src/ui/state";
+import type { Side, Status } from "../src/model";
+
+setDefaultTimeout(30_000);
+
+let root: string;
+let temp: string;
+const env = {
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "Example",
+  GIT_AUTHOR_EMAIL: "example@example.test",
+  GIT_COMMITTER_NAME: "Example",
+  GIT_COMMITTER_EMAIL: "example@example.test",
+};
+const original = new Map(Object.keys(env).map((key) => [key, process.env[key]]));
+const command = (...args: string[]) => git(root, args);
+const write = (name: string, text: string) => Bun.write(join(root, name), text);
+const move = (s: Status, side: Side, files = s[side]) =>
+  edit({ kind: "files", root, side, revision: s, files });
+const commit = (s: Status, message = "Prepare\n\nNotes") =>
+  edit({ kind: "commit", root, revision: s, message, files: s.staged });
+
+beforeEach(async () => {
+  Object.assign(process.env, env);
+  temp = await realpath(await mkdtemp(join(tmpdir(), "gitidk-git-")));
+  root = join(temp, "work");
+  await git(temp, ["init", "-q", "-b", "main", root]);
+});
+afterEach(async () => {
+  for (const [key, value] of original) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  await rm(temp, { recursive: true, force: true });
+});
+
+test("Commit hash follows HEAD and respects the repository's abbreviation length", async () => {
+  await expect(commitHash(root, true)).rejects.toThrow();
+  await command("commit", "--allow-empty", "-m", "First");
+  await command("config", "core.abbrev", "12");
+  const { head } = await status(root);
+  expect(await commitHash(root, false)).toBe(head);
+  expect(await commitHash(root, true)).toBe(head.slice(0, 12));
+});
+
+test("A literal path stays a single file across the first stage, reset and rename", async () => {
+  const name = ":(glob) [a]\n*.ts ";
+  await write(name, "source\n");
+  await write("a.ts", "other");
+  const s = await status(root);
+  const file = s.changes.find((f) => f.path === name)!;
+  await patch({ root, side: "changes", file });
+  expect(await command("ls-files")).toBe("");
+  await move(s, "changes", [file]);
+  expect(await command("ls-files", "-z")).toBe(name + "\0");
+  await move(await status(root), "staged");
+  expect(await command("ls-files")).toBe("");
+  await move(await status(root), "changes");
+  await commit(await status(root));
+  await command("mv", "--", name, "new.ts");
+  await write(name, "independent\n");
+  const renamed = await status(root);
+  await expect(move(renamed, "staged")).rejects.toThrow("occupied");
+  await unlink(join(root, name));
+  await move(await status(root), "staged");
+  expect(await command("show", ":" + name)).toBe("source\n");
+  expect(await command("ls-files", "new.ts")).toBe("");
+});
+
+test("Unstaging a case-only rename restores the index and keeps the file", async () => {
+  await write("readme.md", "base");
+  await command("add", "readme.md");
+  await command("commit", "-qm", "base");
+  await command("mv", "readme.md", "README.md");
+  await move(await status(root), "staged");
+  expect(await command("ls-files")).toBe("readme.md\n");
+  expect(await Bun.file(join(root, "README.md")).text()).toBe("base");
+});
+
+test("Editing a middle block with offsets preserves CRLF, EOF and unrelated working edits", async () => {
+  const name = "пакет [ab].ts";
+  const base = Array.from({ length: 25 }, (_, i) => "line " + i).join("\r\n");
+  await write(name, base);
+  await move(await status(root), "changes");
+  await commit(await status(root));
+  const update = base
+    .replace("line 0", "new\r\nline 0")
+    .replace("line 7", "middle")
+    .replace("line 24", "last");
+  await write(name, update);
+  async function middle(side: Side) {
+    const revision = await status(root);
+    const target = { root, side, file: revision[side][0] };
+    const p = await patch(target);
+    expect(p.partial).toBeTrue();
+    const blocks = regions(trimPatchContext(p.raw, 3));
+    expect(blocks).toHaveLength(3);
+    return { kind: "region" as const, revision, target, region: blocks[1], raw: p.raw };
+  }
+  const original = await middle("changes");
+  await edit(original);
+  expect(await command("show", ":" + name)).toBe(base.replace("line 7", "middle"));
+  await expect(edit(original)).rejects.toThrow("stale");
+  await move(await status(root), "changes");
+  await write(name, update + "!");
+  await edit(await middle("staged"));
+  expect(await command("show", ":" + name)).toBe(update.replace("middle", "line 7"));
+  expect(await Bun.file(join(root, name)).text()).toBe(update + "!");
+});
+
+async function firstRegion(base: string, update: string) {
+  await write("a", base);
+  await command("add", "a");
+  await write("a", update);
+  const revision = await status(root);
+  const target = { root, side: "changes" as const, file: revision.changes[0] };
+  const { raw, partial } = await patch(target);
+  expect(partial).toBeTrue();
+  return { kind: "region" as const, target, revision, raw, region: regions(raw)[0] };
+}
+
+test("Blank context stays editable with diff.suppressBlankEmpty", async () => {
+  await command("config", "diff.suppressBlankEmpty", "true");
+  await edit(await firstRegion("first\n\nold\n", "first\n\nnew\n"));
+  expect(await command("show", ":a")).toBe("first\n\nnew\n");
+});
+
+test("Partial staging honors whitespace errors and never rewrites the selected lines", async () => {
+  const action = await firstRegion("old\n", "new  \n");
+  for (const mode of ["error", "error-all", "fix", "strip"]) {
+    await command("config", "apply.whitespace", mode);
+    await expect(edit(action)).rejects.toThrow("whitespace");
+    expect(await command("show", ":a")).toBe("old\n");
+  }
+  await command("config", "apply.whitespace", "warn");
+  await edit(action);
+  expect(await command("show", ":a")).toBe("new  \n");
+});
+
+test("Commit checks the staged blob, runs hooks and keeps later working edits", async () => {
+  await write("a", "first");
+  await command("add", "a");
+  const reviewed = await status(root);
+  await write("a", "second");
+  await command("add", "a");
+  await expect(commit(reviewed)).rejects.toThrow("Staged");
+  await write("a", "third");
+  const s = await status(root);
+  const hook = ".git/hooks/pre-commit";
+  await write(hook, "#!/bin/sh\necho 'review required' >&2\nexit 1\n");
+  await chmod(join(root, hook), 0o755);
+  await expect(commit(s)).rejects.toThrow("review required");
+  await unlink(join(root, hook));
+  expect((await commit(s))?.warning).toBeUndefined();
+  expect(await command("show", "HEAD:a")).toBe("second");
+  expect(await command("log", "-1", "--format=%B")).toContain("Prepare\n\nNotes");
+  expect(await Bun.file(join(root, "a")).text()).toBe("third");
+  await move(await status(root), "changes");
+  await write(hook, "#!/bin/sh\necho 'hook' > b\ngit add b\n");
+  await chmod(join(root, hook), 0o755);
+  expect((await commit(await status(root)))?.warning).toContain("Review");
+  expect(await command("show", "HEAD:b")).toBe("hook\n");
+});
+
+test("Push checks the exact branch and destination and never follows tags", async () => {
+  const remote = join(temp, "origin.git");
+  await git(temp, ["init", "--bare", "-q", "-b", "main", remote]);
+  await write("a", "base");
+  await move(await status(root), "changes");
+  await commit(await status(root));
+  await command("remote", "add", "origin", remote);
+  await expect(push(root, await status(root))).rejects.toThrow("upstream");
+  await command("push", "-q", "-u", "origin", "main");
+  await write("a", "next");
+  await move(await status(root), "changes");
+  await commit(await status(root));
+  const s = await status(root);
+  await command("checkout", "-qb", "new");
+  await expect(push(root, s)).rejects.toThrow("revision");
+  await command("checkout", "-q", "main");
+  await command("config", "remote.origin.mirror", "true");
+  await expect(push(root, s)).rejects.toThrow("mirror");
+  await command("config", "--unset", "remote.origin.mirror");
+  await command("config", "push.followTags", "true");
+  await command("tag", "-a", "v1", "-m", "example");
+  await push(root, s);
+  expect((await git(remote, ["rev-parse", "HEAD"])).trim()).toBe(s.head);
+  expect(await git(remote, ["tag"])).toBe("");
+});
+
+test("Push and Pull refuse a different upstream, including a change in a post-commit hook", async () => {
+  await command("commit", "--allow-empty", "-qm", "base");
+  for (const name of ["other", "origin"]) {
+    const remote = join(temp, name);
+    await git(temp, ["init", "--bare", "-q", "-b", "main", remote]);
+    await command("remote", "add", name, remote);
+    await command("push", "-qu", name, "main");
+  }
+  const before = rev(await status(root));
+  await command("branch", "--set-upstream-to=other/main");
+  for (const kind of ["pull", "push"] as const)
+    await expect(edit({ kind, root, revision: before })).rejects.toThrow(/upstream/i);
+  await command("branch", "--set-upstream-to=origin/main");
+
+  async function publish(message: string) {
+    await write("a", message);
+    await command("add", "a");
+    const s = await status(root);
+    return edit({ kind: "commit", root, revision: rev(s), files: s.staged, message, push: true });
+  }
+  await command("config", "remote.pushDefault", "other");
+  await expect(publish("blocked")).rejects.toThrow("remote.pushDefault");
+  expect((await command("rev-parse", "HEAD")).trim()).toBe(before.head);
+  expect(await command("show", ":a")).toBe("blocked");
+  await command("config", "--unset", "remote.pushDefault");
+
+  const hook = ".git/hooks/post-commit";
+  await write(hook, "#!/bin/sh\ngit branch --set-upstream-to=other/main\n");
+  await chmod(join(root, hook), 0o755);
+  const result = await publish("next");
+  expect(result?.warning).toMatch(/Committed locally.*upstream/i);
+  expect(await command("show", "HEAD:a")).toBe("next");
+  for (const name of ["origin", "other"])
+    expect((await git(join(temp, name), ["rev-parse", "HEAD"])).trim()).toBe(before.head);
+
+  await write(hook, '#!/bin/sh\ngit remote set-url --push other "$(git remote get-url origin)"\n');
+  expect((await publish("retargeted"))?.warning).toMatch(/Committed locally.*destination/i);
+  expect((await git(join(temp, "origin"), ["rev-parse", "HEAD"])).trim()).toBe(before.head);
+
+  await unlink(join(root, hook));
+  await command("config", "--unset", "remote.other.pushurl");
+  expect((await publish("reviewed"))?.warning).toBeUndefined();
+  expect(await git(join(temp, "other"), ["show", "HEAD:a"])).toBe("reviewed");
+  await command("push", "-qu", "other", "main:topic/main");
+  await expect(publish("wrong branch")).rejects.toThrow("Upstream");
+  expect(await command("show", "HEAD:a")).toBe("reviewed");
+});
+
+async function updateSubmodule() {
+  const source = join(temp, "lib.git");
+  const lib = join(root, "lib");
+  await command("commit", "--allow-empty", "-qm", "initial");
+  await git(temp, ["clone", "--bare", "-q", root, source]);
+  await command("-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "lib");
+  await command("commit", "-qm", "base");
+  await git(lib, ["commit", "--allow-empty", "-qm", "unpublished"]);
+  return { source, lib };
+}
+
+test("Submodule diffs show both commits with custom display settings", async () => {
+  const { source, lib } = await updateSubmodule();
+  await command("config", "diff.submodule", "log");
+  const before = (await git(source, ["rev-parse", "HEAD"])).trim();
+  const after = (await status(lib)).head;
+  async function checkCommits(side: Side) {
+    const p = await patch({ root, side, file: (await status(root))[side][0] });
+    expect(p.partial).toBeFalse();
+    expect(p.raw).toContain("-Subproject commit " + before);
+    expect(p.raw).toContain("+Subproject commit " + after);
+  }
+  await checkCommits("changes");
+  await command("add", "lib");
+  await command("config", "submodule.lib.ignore", "all");
+  await checkCommits("staged");
+});
+
+test("Push checks unpublished submodule commits without pushing them", async () => {
+  const { source, lib } = await updateSubmodule();
+  const remote = join(temp, "origin.git");
+  await git(temp, ["init", "--bare", "-q", "-b", "main", remote]);
+  await command("remote", "add", "origin", remote);
+  await command("push", "-q", "-u", "origin", "main");
+  const base = await command("rev-parse", "HEAD");
+  const published = await git(source, ["rev-parse", "HEAD"]);
+  await command("add", "lib");
+  await command("commit", "-qm", "update lib");
+  const s = await status(root);
+  for (const mode of ["check", "on-demand", "only"]) {
+    await command("config", "push.recurseSubmodules", mode);
+    await expect(push(root, s)).rejects.toThrow(mode === "only" ? /only.*terminal/ : /lib/);
+  }
+  await command("config", "--unset", "push.recurseSubmodules");
+  await command("config", "submodule.recurse", "true");
+  await expect(push(root, s)).rejects.toThrow("lib");
+  expect(await git(remote, ["rev-parse", "HEAD"])).toBe(base);
+  expect(await git(source, ["rev-parse", "HEAD"])).toBe(published);
+
+  await git(lib, ["push", "-q"]);
+  await command("config", "push.recurseSubmodules", "check");
+  await push(root, s);
+  expect((await git(remote, ["rev-parse", "HEAD"])).trim()).toBe(s.head);
+});
+
+test("Fetch updates tracking refs, Pull only fast-forwards and keeps local edits", async () => {
+  await write("a", "base");
+  await command("add", "a");
+  await command("commit", "-qm", "base");
+  const clone = join(temp, "clone");
+  await git(temp, ["clone", "-q", root, clone]);
+  const sync = async (kind: "fetch" | "pull") => edit({ kind, root: clone, revision: await status(clone) });
+  const before = await status(clone);
+  await write("new", "upstream");
+  await command("add", "new");
+  await command("commit", "-qm", "upstream");
+  await git(clone, ["config", "branch.main.mergeOptions", "--verify-signatures"]);
+  await expect(sync("pull")).rejects.toThrow(/mergeOptions.*terminal/);
+  expect(await status(clone)).toMatchObject({ head: before.head, behind: 0 });
+  await git(clone, ["config", "--unset", "branch.main.mergeOptions"]);
+  await sync("fetch");
+  expect(await status(clone)).toMatchObject({ head: before.head, behind: 1 });
+  const path = join(clone, "new");
+  expect(await Bun.file(path).exists()).toBeFalse();
+
+  await Bun.write(join(clone, ".gitignore"), "new\n");
+  await Bun.write(path, "ignored");
+  await expect(sync("pull")).rejects.toThrow("new");
+  expect(await Bun.file(path).text()).toBe("ignored");
+  await unlink(path);
+  await git(clone, ["config", "pull.rebase", "true"]);
+  await git(clone, ["config", "pull.autostash", "true"]);
+  await Bun.write(join(clone, "a"), "local edit");
+  await sync("pull");
+  expect((await status(clone)).head).toBe((await status(root)).head);
+  expect(await Bun.file(path).text()).toBe("upstream");
+  expect(await Bun.file(join(clone, "a")).text()).toBe("local edit");
+
+  await git(clone, ["commit", "-qam", "local"]);
+  const local = await status(clone);
+  await command("commit", "--allow-empty", "-qm", "diverged");
+  await expect(sync("pull")).rejects.toThrow("fast-forward");
+  expect(await status(clone)).toMatchObject({ head: local.head, ahead: 1, behind: 1 });
+  await expect(edit({ kind: "pull", root, revision: await status(root) })).rejects.toThrow("upstream");
+});
+
+test("Switch uses only local branches and refuses to overwrite the working copy", async () => {
+  const change = async (branch: string, create = false) =>
+    edit({ kind: "switch", root, revision: await status(root), branch, create });
+  expect(await branches(root)).toEqual([]);
+  await write("a", "base");
+  await command("add", "a");
+  await command("commit", "-qm", "base");
+  await command("update-ref", "refs/remotes/origin/other", "HEAD");
+  await command("tag", "v1");
+  await write("a", "on feature");
+  await change("feature/one", true);
+  expect((await status(root)).branch).toBe("feature/one");
+  expect(await Bun.file(join(root, "a")).text()).toBe("on feature");
+  await write("new", "feature");
+  await command("add", "a", "new");
+  await command("commit", "-qm", "feature");
+  await change("main");
+  expect(await branches(root)).toEqual(["feature/one", "main"]);
+  for (const name of ["-", "@{-1}", "other", "origin/other", "v1"])
+    await expect(change(name)).rejects.toThrow();
+  for (const name of ["@{-1}", "-f", "main"]) await expect(change(name, true)).rejects.toThrow();
+  await write("a", "keep");
+  await expect(change("feature/one")).rejects.toThrow();
+  expect(await Bun.file(join(root, "a")).text()).toBe("keep");
+  await command("restore", "a");
+  await write(".gitignore", "new\n");
+  await write("new", "ignored");
+  await expect(change("feature/one")).rejects.toThrow();
+  expect(await Bun.file(join(root, "new")).text()).toBe("ignored");
+  expect((await status(root)).branch).toBe("main");
+});
+
+test("Staging a worktree rename includes the deletion at the old path", async () => {
+  await write("old.ts", "original\n");
+  await command("add", "old.ts");
+  await command("commit", "-qm", "base");
+  await unlink(join(root, "old.ts"));
+  await write("new.ts", "original\n");
+  await command("add", "-N", "new.ts");
+  const s = await status(root);
+  expect(s.changes).toMatchObject([{ code: "R", oldPath: "old.ts", path: "new.ts" }]);
+  await move(s, "changes");
+  expect(await command("ls-files")).toBe("new.ts\n");
+  expect((await status(root)).changes).toHaveLength(0);
+});
+
+test("Staging a conflict requires resolving its markers first", async () => {
+  await write("a", "base\n");
+  await command("add", "a");
+  await command("commit", "-qm", "base");
+  await command("switch", "-qc", "other");
+  await write("a", "other\n");
+  await command("commit", "-qam", "other");
+  await command("switch", "-q", "main");
+  await write("a", "main\n");
+  await command("commit", "-qam", "main");
+  await expect(command("merge", "other")).rejects.toThrow();
+  await write("sibling/work.ts", "independent");
+  const mixed = await status(root);
+  await expect(move(mixed, "changes")).rejects.toThrow(/conflict/i);
+  await edit({
+    kind: "files",
+    root,
+    side: "changes",
+    revision: mixed,
+    all: true,
+    files: mixed.changes.filter((file) => file.path.startsWith("sibling/")),
+  });
+  expect(await command("show", ":sibling/work.ts")).toBe("independent");
+  const conflict = await status(root);
+  await expect(move(conflict, "changes")).rejects.toThrow("conflict marker");
+  expect(await command("ls-files", "-u")).not.toBe("");
+  await write("a", "resolved\n");
+  await move(conflict, "changes");
+  expect(await command("show", ":a")).toBe("resolved\n");
+  expect(await command("ls-files", "-u")).toBe("");
+});
+
+test("A final bare carriage return survives staging", async () => {
+  await write("a", "old\n");
+  await command("add", "a");
+  await write("a", "new\r");
+  const revision = await status(root);
+  const target = { root, side: "changes" as const, file: revision.changes[0] };
+  const p = await patch(target);
+  if (p.partial) await edit({ kind: "region", target, revision, raw: p.raw, region: regions(p.raw)[0] });
+  else await move(revision, "changes");
+  expect(await command("show", ":a")).toBe("new\r");
+});

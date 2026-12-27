@@ -1,0 +1,144 @@
+import { expect, test, afterEach } from "bun:test";
+import { mkdtemp, rm, realpath, symlink, readlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadWorkspace, saveWorkspace } from "../src/workspace";
+import { discard } from "../src/discard";
+import { status, git } from "../src/git";
+import type { Discard } from "../src/model";
+
+const dirs: string[] = [];
+async function temp() {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "gitidk-")));
+  dirs.push(root);
+  return root;
+}
+afterEach(async () => {
+  for (const root of dirs.splice(0)) await rm(root, { recursive: true, force: true });
+});
+
+test("Read existing settings and protect unreadable settings or a dangling link", async () => {
+  const root = await temp();
+  const path = join(root, "repos.json");
+  const initial = await loadWorkspace(path);
+  expect(initial.view).toEqual({
+    group_by_parent: true,
+    hide_clean_repos: false,
+    collapse_unchanged: false,
+    file_tree: true,
+  });
+  const settings = { repos: [root], view: { ...initial.view, group_by_parent: false }, width: 380 };
+  await saveWorkspace(settings, path);
+  expect(await loadWorkspace(path)).toEqual(settings);
+  await Bun.write(path, "{");
+  const invalid = await loadWorkspace(path);
+  expect(invalid.error).toBeTruthy();
+  await expect(saveWorkspace(invalid, path)).rejects.toThrow();
+  expect(await Bun.file(path).text()).toBe("{");
+  const link = join(root, "link");
+  await symlink("missing", link);
+  expect((await loadWorkspace(link)).error).toBeTruthy();
+  expect(await readlink(link)).toBe("missing");
+});
+
+test("Discard keeps the staged content and rejects a file saved during confirmation", async () => {
+  const root = await temp();
+  const path = "café/page [1].txt".normalize("NFD");
+  const absolute = join(root, path);
+  await git(root, ["init", "-q"]);
+  await git(root, ["config", "core.precomposeUnicode", "true"]);
+  await Bun.write(absolute, "staged");
+  await git(root, ["add", "--", path]);
+  await Bun.write(absolute, "working");
+  const s = await status(root);
+  const request: Discard = {
+    kind: "discard",
+    target: { root, file: s.changes[0], side: "changes" },
+    revision: s,
+  };
+  await expect(
+    discard(
+      request,
+      async () => {
+        await Bun.write(absolute, "edited outside");
+        return true;
+      },
+      () => false,
+    ),
+  ).rejects.toThrow();
+  expect(await Bun.file(absolute).text()).toBe("edited outside");
+  await discard(
+    request,
+    async () => true,
+    () => false,
+  );
+  expect(await Bun.file(absolute).text()).toBe("staged");
+  expect(await git(root, ["show", ":" + request.target.file.path])).toBe("staged");
+});
+test("Delete is limited to confirmed untracked files and never falls back to unlink", async () => {
+  const root = await temp();
+  await git(root, ["init", "-q"]);
+  const path = join(root, "notes");
+  await Bun.write(path, "draft");
+  const s = await status(root);
+  const request: Discard = {
+    kind: "discard",
+    target: { root, file: s.changes[0], side: "changes" },
+    revision: s,
+  };
+  await discard(
+    request,
+    async () => false,
+    () => {
+      throw Error("unexpected trash");
+    },
+  );
+  await expect(
+    discard(
+      request,
+      async () => true,
+      () => false,
+    ),
+  ).rejects.toThrow("Trash");
+  expect(await Bun.file(path).text()).toBe("draft");
+});
+
+test("Discard refuses both a new symlink and a deleted symlink in the index", async () => {
+  const root = await temp();
+  await git(root, ["init", "-q"]);
+  await symlink("target", join(root, "tracked"));
+  await git(root, ["add", "tracked"]);
+  await rm(join(root, "tracked"));
+  await symlink("target", join(root, "new"));
+  const revision = await status(root);
+  expect(revision.changes.map((file) => file.path).sort()).toEqual(["new", "tracked"]);
+  for (const file of revision.changes) {
+    await expect(
+      discard(
+        { kind: "discard", target: { root, file, side: "changes" }, revision },
+        async () => false,
+        () => false,
+      ),
+    ).rejects.toThrow("symbolic links");
+  }
+});
+
+test("Changing the working tree during confirmation cancels a move to Trash", async () => {
+  const root = await temp();
+  const other = await temp();
+  await git(root, ["init", "-q"]);
+  for (const dir of [root, other]) await Bun.write(join(dir, "notes"), "draft");
+  const s = await status(root);
+  await expect(
+    discard(
+      { kind: "discard", target: { root, file: s.changes[0], side: "changes" }, revision: s },
+      async () => {
+        await git(root, ["config", "core.worktree", other]);
+        return true;
+      },
+      () => {
+        throw Error("unexpected trash");
+      },
+    ),
+  ).rejects.toThrow("repository root changed");
+});

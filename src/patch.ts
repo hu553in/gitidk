@@ -1,0 +1,111 @@
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { diffAcceptRejectHunk } from "@pierre/diffs";
+import { createTwoFilesPatch } from "diff";
+import type { Edit, Target, Patch } from "./model";
+import { run, git, checkRoot, checkPath, configValues } from "./repository";
+import { isFullChangeDiff, locateRegions, parseSingleFileDiff } from "./regions";
+
+const args = [
+  "--no-optional-locks",
+  "-c",
+  "core.quotepath=false",
+  "-c",
+  "diff.suppressBlankEmpty=false",
+  "diff",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--no-color",
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
+  "--inter-hunk-context=0",
+];
+const notice = (note: string, raw = ""): Patch => ({ note, raw, partial: false });
+
+async function readPatch({ root, file, side }: Target) {
+  const { path, oldPath } = file;
+  if (file.conflict) return notice("Resolve this merge conflict in your editor, then stage the file.");
+  if (file.dirtyOnly) return notice("This submodule has uncommitted changes. Open it separately.");
+  if (path.endsWith("/")) return notice("Open the nested Git repository separately.");
+  checkPath(path);
+  if (oldPath) checkPath(oldPath);
+  await checkRoot(root);
+  const untracked = file.code === "?";
+  const opts = side === "staged" ? ["--cached"] : [];
+  if (file.submodule) opts.push("--ignore-submodules=none", "--submodule=short");
+  let paths = oldPath ? [oldPath, path] : [path];
+  if (untracked) {
+    const info = lstatSync(join(root, path));
+    if (!info.isFile() && !info.isSymbolicLink())
+      return notice("Only regular files and symbolic links can be previewed.");
+    opts.push("--no-index");
+    paths = ["/dev/null", path === "-" ? "./-" : path];
+  } else opts.push(oldPath ? "--find-renames" : "--no-renames");
+  const diff = (lines: number) =>
+    run(root, [...args, ...opts, "-U" + lines, "--", ...paths], { bounded: true, allowOne: untracked });
+  const full = await diff(10_000_000);
+  const bytes = full ?? (!untracked ? await diff(3) : undefined);
+  if (!bytes) return notice("Diff exceeds 5 MiB. Only whole-file actions are available.");
+  const raw = bytes.toString();
+  if (!raw) return notice(untracked ? "Empty file." : "No textual differences.");
+  if (bytes.includes(0) || /^Binary files .* differ$/m.test(raw)) return notice("Binary file.");
+  if (!bytes.equals(Buffer.from(raw))) return notice("Non-UTF-8 data. Partial staging is disabled.", raw);
+  if (!full) return notice("Full diff exceeds 5 MiB. Showing compact context.", raw);
+  if (file.submodule) return notice("Submodule commit changed.", raw);
+  if (/^((new|deleted) file mode|index .*|old mode|new mode) 120000$/m.test(raw))
+    return notice("Symbolic link.", raw);
+  if (!raw.includes("\n@@ ")) {
+    if (oldPath) return notice("File renamed without content changes.");
+    return notice(/^old mode /m.test(raw) ? "File mode changed." : "No textual differences.");
+  }
+  if (file.code !== "M" || oldPath) return { raw, partial: false };
+  if (raw.includes("\r\n\\ No newline at end of file"))
+    return notice("The last line ends in a carriage return. Only whole-file actions are available.", raw);
+  const parsed = parseSingleFileDiff(raw);
+  if (!parsed || !isFullChangeDiff(parsed)) return notice("Only whole-file actions are available.", raw);
+
+  const indexText = (side === "changes" ? parsed.deletionLines : parsed.additionLines).join("");
+  const index = await run(root, ["cat-file", "blob", ":0:" + path], { bounded: true });
+  if (!index?.equals(Buffer.from(indexText)))
+    return notice("Index content differs. Partial staging is disabled.", raw);
+  if (side === "staged") {
+    const base = await run(root, ["cat-file", "blob", "HEAD:" + path], { bounded: true });
+    if (!base?.equals(Buffer.from(parsed.deletionLines.join(""))))
+      return notice("Base content differs. Partial staging is disabled.", raw);
+  }
+  return { raw, partial: true, parsed, indexText };
+}
+
+export async function patch(target: Target): Promise<Patch> {
+  const result = await readPatch(target);
+  return {
+    raw: result.raw,
+    partial: result.partial,
+    ...("note" in result && result.note ? { note: result.note } : {}),
+  };
+}
+
+export async function editRegion({ target, region, raw }: Extract<Edit, { kind: "region" }>) {
+  const fresh = await readPatch(target);
+  if (!("parsed" in fresh) || fresh.raw !== raw) throw Error("Diff is stale. Review the refreshed file.");
+  const { parsed, indexText } = fresh;
+  const matches = locateRegions(parsed).filter((m) => isDeepStrictEqual(m.region, region));
+  if (matches.length !== 1) throw Error("The selected block was not found in this diff.");
+  const { hunkIndex, changeIndex } = matches[0];
+  const stage = target.side === "changes";
+  const result = diffAcceptRejectHunk(parsed, hunkIndex, { type: stage ? "accept" : "reject", changeIndex });
+  const next = (stage ? result.deletionLines : result.additionLines).join("");
+  if (indexText === next) throw Error("No changes to apply.");
+  // Reuse Git's quoted filenames. jsdiff only builds the hunk.
+  const header = raw.match(/^--- .*\n\+\+\+ .*\n/m)?.[0];
+  if (!header) throw Error("Missing file header.");
+  const generated = createTwoFilesPatch("a/file", "b/file", indexText, next, "", "", { context: Infinity });
+  const whitespace = (await configValues(target.root, "apply.whitespace")).at(-1);
+  const opts = whitespace === "fix" || whitespace === "strip" ? ["--whitespace=error"] : [];
+  await git(
+    target.root,
+    ["apply", "--cached", ...opts, "-"],
+    header + generated.slice(generated.indexOf("@@ ")),
+  );
+}

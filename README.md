@@ -1,0 +1,98 @@
+# GitIDK
+
+Review changes across multiple local Git repositories in one macOS window. Stage or unstage a file, a folder, or a single block of a diff, then commit and push from the same sidebar.
+
+GitIDK uses your local Git installation and runs on Electrobun with the system WebKit. The interface uses React, Tailwind CSS, UI SDK, Hugeicons, and Pierre Diffs.
+
+[Planned changes and open questions](https://github.com/hu553in/gitidk/issues)
+
+## Run locally
+
+Install Git, the macOS Command Line Tools, and a version of Bun that includes `fmt`, `lint`, and `check`. GitIDK has been tested on macOS 27.3.1 on Apple Silicon with Bun 1.5.
+
+```sh
+bun install --frozen-lockfile
+bun run dev
+```
+
+Run `bun run verify` to prepare the SDK, check formatting, lint the code, check types, and run tests in temporary repositories.
+
+To build, sign locally, and open the app on Apple Silicon, run these commands.
+
+```sh
+bun run build
+open build/stable-macos-arm64/GitIDK.app
+```
+
+## Manage repositories
+
+Press **⌘O** or click **+** to add one or more folders. Use the **…** menu to remove a repository or a group from the sidebar. Removing a group also removes hidden clean repositories from the list. All files stay on disk.
+
+Use the buttons at the top of the sidebar to expand or collapse repositories.
+
+| Button       | Action                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------- |
+| **All**      | Expand every repository with changes and show all nonempty sections                         |
+| **Unstaged** | Expand only repositories with unstaged changes and show their **Unstaged changes** sections |
+| **None**     | Collapse all repositories                                                                   |
+
+Hold **⌥** while clicking a group, repository, or section heading to expand or collapse all headings of the same kind.
+
+Press **⌘K** to open the command palette. Use the palette or the **View** menu to group repositories by parent folder, hide clean repositories, or switch between a file list and a folder tree. Each tree starts at the repository root. The tree shows chains of nested folders on one row until the path branches.
+
+Press **⌘R** to reload the local Git status of all repositories and refresh the open diff. For one repository, choose **… → Reload Git status**. Both commands work offline.
+
+## Review and stage changes
+
+Click a file to open its diff. Use the chevrons in the header to expand or collapse unchanged lines. The green plus marks staged changes, the amber dot marks unstaged changes, and the red warning marks a conflict.
+
+- In the sidebar, **+** stages changes and **−** unstages them. Each button acts on its file, folder, or section. Folder actions include collapsed subfolders in the same section.
+- In the diff gutter, **+** and **−** act on a single block.
+
+After you stage or unstage a change, the diff stays open as long as the file has changes in that section. Otherwise, GitIDK opens the next file in the same section, or the previous file if you reached the end. When the section is empty, the diff closes. Click **×** in the header to close it at any time.
+
+### Partial staging
+
+You can stage individual blocks of ordinary text changes when the full patch fits within 5 MiB. For larger patches, GitIDK tries to show a diff with less context. Use whole-file actions for renames and files that end in a lone carriage return.
+
+If `apply.whitespace` would rewrite a block, GitIDK rejects it so that only the text you reviewed enters the index.
+
+### Resolve conflicts
+
+Resolve conflicts in your editor, then stage each resolved file separately. GitIDK runs `git diff --check` on conflicted files before staging them. Git can flag leftover conflict markers or whitespace errors. Use the terminal if you need to keep those lines.
+
+### Discard changes
+
+GitIDK cannot undo a discard. For a tracked file, **Discard unstaged changes** restores the version in the index. For an untracked file, **Move to Trash** sends the file to the macOS Trash. Use the terminal for symbolic links and submodules.
+
+GitIDK checks the file and index again after you confirm. Another process can still save the file between that check and the Git operation.
+
+## Commit and push
+
+**Commit** includes only staged changes. Press **Enter** to insert a new line in the commit message. GitIDK clears any remaining drafts when you close the app.
+
+**Commit + push** and **Push** require an upstream branch with the same name as the local branch. Use the terminal for the first push or a custom destination. GitIDK does not automatically push tags or submodules.
+
+**Commit + push** checks the destination and push settings before committing. If GitIDK cannot use those settings, it keeps your staged changes and draft intact. It repeats the checks before pushing in case a Git hook changed the destination. If the push fails after a successful commit, your commit stays local. Review the error and retry with **Push**.
+
+GitIDK runs one write operation at a time per repository. Other repositories remain available. When you quit, GitIDK waits for active operations and settings writes to finish. If only Fetch or Push is still running, you can quit again to exit. Check the remote before retrying an interrupted push.
+
+## Work with branches and remotes
+
+Click the branch name to switch to another local branch. To create a branch at the current `HEAD`, enter a new name and choose **Create and switch to**. Git carries over compatible local changes and stops if switching would overwrite them.
+
+The **…** menu next to the branch name contains these actions.
+
+- **Fetch** updates remote-tracking branches and the ahead and behind counts. It leaves your working files alone. GitIDK does not fetch in the background, so the counts reflect the last known remote state.
+- **Pull (fast-forward only)** advances the current branch to its upstream without a merge commit, rebase, or automatic stash. Git stops if the histories have diverged. Use the terminal if the branch name contains `=` or `branch.<name>.mergeOptions` has a nonempty value.
+- **Copy commit hash** copies the current commit ID. Choose **Short** for Git's abbreviation or **Full** for the complete ID.
+
+## Open files and copy paths
+
+Choose **… → Copy path** on a file or folder, then select **Relative to repository root** or **Absolute**.
+
+**Reveal in Finder** works for files, folders, and repositories. If macOS detects Zed or VS Code, the menu also offers to open the item in that editor.
+
+## Settings
+
+GitIDK stores the repository list and view settings in `~/Library/Application Support/GitIDK/repos.json`. Set `GITIDK_CONFIG_PATH` to use a separate settings file. If GitIDK cannot read your settings, it leaves the file untouched. Fix the file and reopen the app.

@@ -1,0 +1,160 @@
+import { lstatSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import type { Change, Status } from "./model";
+
+const inherited = [
+  "DIR",
+  "WORK_TREE",
+  "INDEX_FILE",
+  "COMMON_DIR",
+  "OBJECT_DIRECTORY",
+  "ALTERNATE_OBJECT_DIRECTORIES",
+  "PREFIX",
+  "SUPER_PREFIX",
+  "NAMESPACE",
+  "ASKPASS",
+  "GLOB_PATHSPECS",
+  "NOGLOB_PATHSPECS",
+  "ICASE_PATHSPECS",
+];
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const maxPatch = 5 * 1024 * 1024;
+
+export async function run(
+  root: string,
+  args: string[],
+  options: { input?: string; allowOne?: boolean; bounded?: boolean } = {},
+) {
+  const env = { ...process.env };
+  for (const key of inherited) delete env["GIT_" + key];
+  delete env.SSH_ASKPASS;
+  const child = Bun.spawn(["git", ...args], {
+    cwd: root,
+    env: {
+      ...env,
+      GIT_LITERAL_PATHSPECS: "1",
+      GIT_TERMINAL_PROMPT: "0",
+      SSH_ASKPASS_REQUIRE: "never",
+      GCM_INTERACTIVE: "never",
+      LC_ALL: "C",
+    },
+    stdin: options.input === undefined ? "ignore" : Buffer.from(options.input),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const error = new Response(child.stderr).text();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of child.stdout) {
+    size += chunk.byteLength;
+    if (options.bounded && size > maxPatch) {
+      child.kill();
+      await Promise.all([child.exited, error]);
+      return;
+    }
+    chunks.push(chunk);
+  }
+  const [code, err] = await Promise.all([child.exited, error]);
+  const bytes = Buffer.concat(chunks, size);
+  if (code !== 0 && !(options.allowOne && code === 1))
+    throw Error(err.trim() || bytes.toString().trim() || "Git exited with code " + code);
+  return bytes;
+}
+
+export async function git(root: string, args: string[], input?: string) {
+  const result = await run(root, args, { input });
+  try {
+    return utf8.decode(result);
+  } catch {
+    throw Error("Git returned a non-UTF-8 name or value. Check this repository in the terminal.");
+  }
+}
+
+export async function configValues(root: string, key: string) {
+  const raw = await run(root, ["config", "--get-all", "-z", "--", key], { allowOne: true });
+  return raw!.toString().split("\0").slice(0, -1);
+}
+
+export function checkPath(path: string) {
+  if (path.endsWith("/")) throw Error("Open the nested Git repository separately.");
+  if (path.includes("\0") || path.split("/").some((part) => !part || part === "." || part === ".."))
+    throw Error("Invalid Git path");
+}
+
+export async function checkRoot(root: string) {
+  const top = (await git(root, ["rev-parse", "--show-toplevel"])).replace(/\n$/, "");
+  if (!top || realpathSync(top) !== realpathSync(root))
+    throw Error("The repository root changed. Remove it from the list, then add it again.");
+}
+
+export async function status(root: string): Promise<Status> {
+  // Avoid falling back to an enclosing checkout when a folder loses its .git.
+  if (!lstatSync(join(root, ".git"), { throwIfNoEntry: false }))
+    throw Error("No Git working tree at " + root);
+  const raw = await git(root, [
+    "--no-optional-locks",
+    "status",
+    "--porcelain=v2",
+    "--branch",
+    "-z",
+    "-uall",
+    "--renames",
+  ]);
+  const s: Status = { branch: "", head: "", staged: [], changes: [], ahead: 0, behind: 0 };
+  const records = raw.split("\0");
+  for (let i = 0; i < records.length; i++) {
+    const row = records[i];
+    if (!row || row.startsWith("! ")) continue;
+    if (row.startsWith("# ")) {
+      const [, key, value, behind] = row.split(" ");
+      switch (key) {
+        case "branch.oid":
+          s.head = value;
+          break;
+        case "branch.head":
+          s.branch = value;
+          break;
+        case "branch.upstream":
+          s.upstream = value;
+          break;
+        case "branch.ab":
+          s.ahead = Number(value);
+          s.behind = -Number(behind);
+          break;
+      }
+      continue;
+    }
+    if (row.startsWith("? ")) {
+      s.changes.push({ path: row.slice(2), code: "?" });
+      continue;
+    }
+    // Porcelain v2 puts a fixed number of fields before the verbatim path.
+    const count = row[0] === "1" ? 8 : row[0] === "2" ? 9 : row[0] === "u" ? 10 : 0;
+    const fields = row.split(" ", count);
+    const [tag, xy, sub] = fields;
+    const path = row.slice(fields.join(" ").length + 1);
+    if (!count || !path || xy?.length !== 2 || fields.length !== count)
+      throw Error("Invalid git status record");
+    const file: Change = { path, code: xy };
+    if (sub.startsWith("S")) file.submodule = true;
+    if (tag === "u") {
+      s.changes.push({ ...file, conflict: true });
+      continue;
+    }
+    const oldPath = tag === "2" ? records[++i] : undefined;
+    if (tag === "2" && !oldPath) throw Error("Missing source of rename");
+    if (xy[0] !== ".") {
+      const staged = { ...file, code: xy[0], index: fields[4] + ":" + fields[7] };
+      if (oldPath && "RC".includes(xy[0])) staged.oldPath = oldPath;
+      s.staged.push(staged);
+    }
+    if (xy[1] !== ".") {
+      const change = { ...file, code: xy[1] };
+      if (oldPath && "RC".includes(xy[1])) change.oldPath = oldPath;
+      if (file.submodule && sub[1] !== "C" && xy[1] === "M") change.dirtyOnly = true;
+      s.changes.push(change);
+    }
+  }
+  if (!s.branch || !s.head) throw Error("Missing branch information in git status");
+  return s;
+}
