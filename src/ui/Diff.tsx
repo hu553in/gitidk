@@ -1,6 +1,11 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { canUseWASM, trimPatchContext, type DiffLineAnnotation } from "@pierre/diffs";
+import {
+  canUseWASM,
+  DEFAULT_VIRTUAL_FILE_METRICS,
+  trimPatchContext,
+  type DiffLineAnnotation,
+} from "@pierre/diffs";
 import { FileDiff, Virtualizer } from "@pierre/diffs/react";
 import {
   Add01Icon,
@@ -46,6 +51,12 @@ const changeKinds: Record<string, string> = {
   UD: "Deleted by them",
 };
 const codeArea = (node: Element | null) => node?.shadowRoot?.querySelector<HTMLElement>("[data-code]");
+const metrics = {
+  ...DEFAULT_VIRTUAL_FILE_METRICS,
+  lineHeight: 21,
+  paddingTop: 20,
+  paddingBottom: 50,
+};
 const options = {
   theme: "github-dark",
   preferredHighlighter: canUseWASM() ? "highlights" : "shiki-js",
@@ -56,7 +67,8 @@ const options = {
     scroll.role = "region";
     scroll.ariaLabel = "File diff";
   },
-  unsafeCSS: `[data-diff] {
+  unsafeCSS: `:host { --diffs-line-height: ${metrics.lineHeight}px; }
+  [data-diff] {
     --diffs-min-number-column-width: calc(var(--diffs-min-number-column-width-default) + 27px);
     --diffs-bg: #19191b;
     --diffs-bg-context-override: #19191b;
@@ -72,7 +84,7 @@ const options = {
     min-height: 100cqh;
     align-content: start;
     box-sizing: border-box;
-    padding-block: 20px 50px;
+    padding-block: ${metrics.paddingTop}px ${metrics.paddingBottom}px;
   }`,
   themeType: "dark",
   diffStyle: "unified",
@@ -169,6 +181,7 @@ export function DiffPane({ target, status, collapsed, toggle, close, callbacks }
         <Virtualizer className="diff-scroll">
           <FileDiff<Region>
             fileDiff={detail}
+            metrics={metrics}
             options={options}
             lineAnnotations={parsed.annotations}
             renderAnnotation={({ metadata }) => (

@@ -678,7 +678,6 @@ kbd {
   -webkit-user-select: text;
   --diffs-font-family: "SF Mono",Menlo,monospace;
   --diffs-font-size: 12.5px;
-  --diffs-line-height: 21px;
 }
 .region-anchor {
   position: relative;
