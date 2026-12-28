@@ -15,6 +15,8 @@ bun install --frozen-lockfile
 bun run dev
 ```
 
+Bun applies a small patch to Pierre Diffs 1.7.3 so Find can scroll to a match after expanding folded lines. When upgrading Pierre, check that the first search jumps directly to a hidden match.
+
 Run `bun run verify` to prepare the SDK, check formatting, lint the code, check types, and run tests in temporary repositories.
 
 To build, sign locally, and open the app on Apple Silicon, run these commands.
@@ -48,8 +50,12 @@ Press **⌘R** to reload the local Git status of all repositories and refresh th
 
 Click a file to open its diff. Use the chevrons in the header to expand or collapse unchanged lines. The green plus marks staged changes, the amber dot marks unstaged changes, and the red warning marks a conflict. When a file has both staged and unstaged changes, click that status in the diff header to switch between them.
 
+Press **⌘F** to search the open diff, including removed lines and collapsed context. With focus in Find or the diff, use **⌘G** for the next match, **⇧⌘G** for the previous one, and **Esc** to close Find. In the search field, **Enter** and **⇧Enter** also step forward and back. In a compact diff, Find searches only the lines GitIDK loaded.
+
+Diffs start in a unified view with horizontal scrolling. Use **⌘K** or the **View** menu to turn on **Wrap long lines in diffs** or **Show diffs side by side**. GitIDK remembers both settings independently. In side-by-side view, Find counts matches on unchanged lines once per column. If the pane gets too narrow for two columns, GitIDK switches to a unified view until you widen it again.
+
 - In the sidebar, **+** stages changes and **−** unstages them. Each button acts on its file, folder, or section. Folder actions include collapsed subfolders in the same section.
-- In the diff gutter, **+** and **−** act on a single block.
+- In the diff gutter, one **+** or **−** button appears on the first changed line of each block. The button acts on the whole block.
 
 After you stage or unstage a change, the diff stays open as long as the file has changes in that section. Otherwise, GitIDK opens the next file in the same section, or the previous file if you reached the end. When the section is empty, the diff closes. Click **×** in the header to close it at any time.
 

@@ -31,5 +31,8 @@
     "@types/write-file-atomic": "latest",
     "tailwindcss": "4.3.5",
     "vite": "8.4.6"
+  },
+  "patchedDependencies": {
+    "@pierre/diffs@1.7.3": "patches/@pierre%2Fdiffs@1.7.3.patch"
   }
 }

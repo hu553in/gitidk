@@ -1,6 +1,7 @@
 import { memo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  createMenuController,
   MenuContent,
   MenuItem,
   MenuSeparator,
@@ -30,6 +31,8 @@ import { useOperations, type Callbacks } from "./operations";
 import { leaf, parent, rev } from "./state";
 
 type Subject = { group: string } | { root: string; path?: string };
+
+export const menuController = createMenuController<Subject>();
 
 export const More = memo(function More(target: Subject) {
   const label = "More actions for " + ("group" in target ? target.group : target.path || leaf(target.root));

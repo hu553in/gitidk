@@ -1,7 +1,8 @@
-import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { canUseWASM, DEFAULT_VIRTUAL_FILE_METRICS, type DiffLineAnnotation } from "@pierre/diffs";
-import { FileDiff, Virtualizer, useVirtualizer, type FileDiffProps } from "@pierre/diffs/react";
+import { useShortcut } from "@ui-sdk/react/shortcuts";
+import { canUseWASM, DEFAULT_CODE_VIEW_FILE_METRICS } from "@pierre/diffs";
+import { CodeView, type CodeViewHandle } from "@pierre/diffs/react";
 import {
   Add01Icon,
   MinusSignIcon,
@@ -9,8 +10,9 @@ import {
   UnfoldLessIcon,
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
-import type { Target, Status, Region, Selection } from "../model";
-import { locateRegions, parseSingleFileDiff } from "../regions";
+import type { Target, Status, Region, Selection, Patch } from "../model";
+import { menuController } from "./ActionsMenu";
+import { diffItem } from "./diffView";
 import { api, message } from "./api";
 import { sidebarFocusTarget, useOperations, type Callbacks } from "./operations";
 import { FileIcon, FileTools, Tool, Problem, StateMark, type FileState } from "./controls";
@@ -19,6 +21,8 @@ import { fileOf, leaf, parent, rev } from "./state";
 type Props = {
   target: Target;
   status: Status;
+  split: boolean;
+  wrap: boolean;
   collapsed: boolean;
   toggle: () => void;
   switchSide: (next: Selection, keyboard: boolean) => void;
@@ -46,108 +50,124 @@ const changeKinds: Record<string, string> = {
   DU: "Deleted by us",
   UD: "Deleted by them",
 };
-const codeArea = (node: Element | null) => node?.shadowRoot?.querySelector<HTMLElement>("[data-code]");
-const metrics = {
-  ...DEFAULT_VIRTUAL_FILE_METRICS,
-  lineHeight: 21,
-  paddingTop: 20,
-  paddingBottom: 50,
-};
+const { spacing } = DEFAULT_CODE_VIEW_FILE_METRICS;
+const lineHeight = 21;
+const paddingTop = 20 - spacing;
 const options = {
   theme: "github-dark",
   preferredHighlighter: canUseWASM() ? "highlights" : "shiki-js",
+  itemMetrics: { lineHeight },
+  layout: { paddingTop, paddingBottom: 50 - spacing, gap: 0 },
+  searchOptions: { disableShortcuts: true },
   onPostRender(node: HTMLElement) {
-    const scroll = codeArea(node);
-    if (!scroll || scroll.tabIndex === 0) return;
-    scroll.tabIndex = 0;
-    scroll.role = "region";
-    scroll.ariaLabel = "File diff";
+    for (const code of node.shadowRoot?.querySelectorAll<HTMLElement>("[data-code]") ?? []) {
+      code.tabIndex = code.closest("[data-overflow=scroll]") ? 0 : -1;
+    }
   },
-  unsafeCSS: `:host { --diffs-line-height: ${metrics.lineHeight}px; }
+  unsafeCSS: `:host { --diffs-line-height: ${lineHeight}px; }
+  [data-icon-sprite] { display: none; }
   [data-diff] {
-    --diffs-min-number-column-width: calc(var(--diffs-min-number-column-width-default) + 27px);
+    --diffs-grid-number-column-width: calc(var(--diffs-min-number-column-width-default) + 3ch + 29px);
     --diffs-bg: #19191b;
     --diffs-bg-context-override: #19191b;
     --diffs-bg-buffer-override: #19191b;
     --diffs-bg-separator-override: #202b36;
   }
-  [data-line-annotation] { z-index: 4; }
+  [data-line-annotation] { z-index: 5; }
+  [data-annotation-content] {
+    z-index: 5;
+    translate: calc(-1 * var(--diffs-grid-number-column-width)) -${lineHeight}px;
+  }
+  @supports (anchor-name: ident(--row sibling-index())) {
+    [data-overflow=wrap] [data-content] {
+      anchor-scope: all;
+      & [data-line] { anchor-name: ident(--row sibling-index()); }
+      & [data-line-annotation] { position-anchor: ident(--row calc(sibling-index() - 1)); }
+      & [data-annotation-content] {
+        position: absolute;
+        position-anchor: inherit;
+        top: anchor(top);
+        translate: calc(-1 * var(--diffs-grid-number-column-width));
+      }
+    }
+  }
+  [data-overflow=scroll] [data-code] { min-height: calc(100cqh - ${paddingTop}px); align-content: start; }
   [data-code]:focus-visible {
     outline: var(--focus-ring);
     outline-offset: -2px;
-  }
-  [data-code] {
-    min-height: 100cqh;
-    align-content: start;
-    box-sizing: border-box;
-    padding-block: ${metrics.paddingTop}px ${metrics.paddingBottom}px;
   }`,
   themeType: "dark",
-  diffStyle: "unified",
   diffIndicators: "classic",
   disableFileHeader: true,
-  overflow: "scroll",
   hunkSeparators: "line-info",
   collapsedContextThreshold: 0,
   lineDiffType: "word-alt",
   tokenizeMaxLineLength: 5000,
 } as const;
 
-function DiffView({
-  position,
-  ...props
-}: FileDiffProps<Region, undefined> & { position: RefObject<number> }) {
-  const virtualizer = useVirtualizer();
-  useLayoutEffect(() => {
-    const root = virtualizer?.getRoot();
-    if (root instanceof HTMLElement) root.scrollTop = position.current;
-    return () => {
-      position.current = virtualizer?.getScrollTop() ?? 0;
-    };
-  }, [virtualizer, position]);
-  return <FileDiff {...props} />;
-}
+let patchVersion = 0;
+const versionPatch = (data: Patch) => ({ ...data, version: ++patchVersion });
 
-export function DiffPane({ target, status, collapsed, toggle, switchSide, close, callbacks }: Props) {
+export function DiffPane({
+  target,
+  status,
+  split,
+  wrap,
+  collapsed,
+  toggle,
+  switchSide,
+  close,
+  callbacks,
+}: Props) {
   const { root, side, file } = target;
   const actions = useOperations(root, status, callbacks);
   const stage = side === "changes";
   const patch = useQuery({
     queryKey: ["git", root, "diff", side, file.path, file.code, file.index, file.oldPath, file.dirtyOnly],
     queryFn: () => api.patch(target),
+    select: versionPatch,
     gcTime: 0,
   });
   const data = patch.isError ? undefined : patch.data;
+  const codeView = useRef<CodeViewHandle<Region, undefined>>(null);
+  const container = useRef<HTMLDivElement>(null);
   const position = useRef(0);
   const returnToCode = useRef(false);
   useLayoutEffect(() => {
     if (!returnToCode.current || actions.busy || patch.isPending) return;
     returnToCode.current = false;
     if (document.activeElement !== document.body) return;
-    const code = codeArea(document.querySelector("diffs-container"));
-    (code ?? sidebarFocusTarget(root))?.focus({ preventScroll: true });
+    (container.current ?? sidebarFocusTarget(root))?.focus({ preventScroll: true });
   }, [actions.busy, patch.isPending, root]);
   const parsed = useMemo(() => {
     if (!data?.raw) return;
     try {
-      const diff = parseSingleFileDiff(data.raw, collapsed);
-      if (!diff?.hunks.length) return;
-      const annotations: DiffLineAnnotation<Region>[] = (data.partial ? locateRegions(diff) : []).map(
-        ({ region: metadata }) => ({
-          side: metadata.oldCount ? "deletions" : "additions",
-          lineNumber: metadata.oldCount ? metadata.oldStart : metadata.newStart,
-          metadata,
-        }),
-      );
-      const layout = diff.isPartial
-        ? undefined
-        : diff.hunks.map((h) => h.hunkSpecs).join("") + diff.additionLines.length;
-      return { diff, annotations, layout };
+      const item = diffItem(data, collapsed);
+      if (item) return { items: [{ ...item, version: data.version }] };
     } catch (e) {
       return { error: message(e) };
     }
   }, [data, collapsed]);
-  const detail = parsed?.diff;
+  const items = parsed?.items;
+  const detail = items?.[0]?.fileDiff;
+  const ready = !!detail;
+  useLayoutEffect(() => {
+    const pane = container.current;
+    if (!ready || !pane) return;
+    pane.tabIndex = 0;
+    pane.role = "region";
+    pane.ariaLabel = "File diff";
+    if (position.current)
+      codeView.current?.scrollTo({ type: "position", position: position.current, behavior: "instant" });
+  }, [ready]);
+  useShortcut(
+    ready ? "mod+f" : null,
+    () => {
+      menuController.close();
+      codeView.current?.openSearch({ mode: "find" });
+    },
+    { allowInInput: false },
+  );
   const blocked = patch.isPending || patch.isError || actions.busy;
   const state: FileState = file.conflict ? "conflict" : side;
   const stateLabel = stateLabels[state];
@@ -197,43 +217,45 @@ export function DiffPane({ target, status, collapsed, toggle, switchSide, close,
         <Problem text={patch.error.message} />
       ) : parsed?.error ? (
         <Problem text={parsed.error} />
-      ) : !detail ? (
+      ) : !items ? (
         <div className="diff-note">
           {patch.isPending ? "Loading diff…" : data?.note || "No textual differences."}
         </div>
       ) : (
-        <Virtualizer className="diff-scroll">
-          <DiffView
-            key={parsed.layout}
-            position={position}
-            fileDiff={detail}
-            metrics={metrics}
-            options={options}
-            lineAnnotations={parsed.annotations}
-            renderAnnotation={({ metadata }) => (
-              <div className="region-anchor">
-                <Tool
-                  size={14}
-                  className="region"
-                  disabled={blocked}
-                  label={stage ? "Stage block" : "Unstage block"}
-                  icon={stage ? Add01Icon : MinusSignIcon}
-                  onClick={(event) => {
-                    returnToCode.current = event.detail === 0;
-                    if (data)
-                      actions.run({
-                        kind: "region",
-                        target,
-                        revision: rev(status),
-                        region: metadata,
-                        raw: data.raw,
-                      });
-                  }}
-                />
-              </div>
-            )}
-          />
-        </Virtualizer>
+        <CodeView<Region>
+          className="diff-scroll"
+          ref={codeView}
+          containerRef={container}
+          onScroll={(top) => {
+            position.current = top;
+          }}
+          items={items}
+          options={{
+            ...options,
+            diffStyle: split ? "split" : "unified",
+            overflow: wrap ? "wrap" : "scroll",
+          }}
+          renderAnnotation={(...[{ metadata }]) => (
+            <Tool
+              size={14}
+              className="region"
+              disabled={blocked}
+              label={stage ? "Stage block" : "Unstage block"}
+              icon={stage ? Add01Icon : MinusSignIcon}
+              onClick={(event) => {
+                if (!data || blocked) return;
+                returnToCode.current = event.detail === 0;
+                actions.run({
+                  kind: "region",
+                  target,
+                  revision: rev(status),
+                  region: metadata,
+                  raw: data.raw,
+                });
+              }}
+            />
+          )}
+        />
       )}
     </>
   );

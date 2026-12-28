@@ -10,6 +10,9 @@ import {
   Folder01Icon,
   FolderTreeIcon,
   ListViewIcon,
+  LineWrapIcon,
+  LineWrapDisableIcon,
+  LayoutTwoColumnIcon,
   Cancel01Icon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
@@ -61,6 +64,18 @@ export function Palette({
       label: view.file_tree ? labels.list : labels.tree,
       icon: view.file_tree ? ListViewIcon : FolderTreeIcon,
       keywords: ["tree", "list", "дерево", "список"],
+    },
+    {
+      value: "wrap_lines",
+      label: view.wrap_lines ? labels.scroll : labels.wrap,
+      icon: view.wrap_lines ? LineWrapDisableIcon : LineWrapIcon,
+      keywords: ["wrap", "unwrap", "scroll", "перенос"],
+    },
+    {
+      value: "split_diff",
+      label: view.split_diff ? labels.unified : labels.split,
+      icon: view.split_diff ? ListViewIcon : LayoutTwoColumnIcon,
+      keywords: ["split", "side by side", "unified", "рядом"],
     },
     { value: "quit", label: labels.quit, icon: Cancel01Icon, keywords: ["выход"] },
   ];

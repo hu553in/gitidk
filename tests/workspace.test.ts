@@ -26,6 +26,8 @@ test("Read existing settings and protect unreadable settings or a dangling link"
     hide_clean_repos: false,
     collapse_unchanged: false,
     file_tree: true,
+    wrap_lines: false,
+    split_diff: false,
   });
   const settings = { repos: [root], view: { ...initial.view, group_by_parent: false }, width: 380 };
   await saveWorkspace(settings, path);
@@ -39,6 +41,25 @@ test("Read existing settings and protect unreadable settings or a dangling link"
   await symlink("missing", link);
   expect((await loadWorkspace(link)).error).toBeTruthy();
   expect(await readlink(link)).toBe("missing");
+});
+
+test("Older workspaces keep their diff context and save wrap and split independently", async () => {
+  const root = await temp();
+  const path = join(root, "repos.json");
+  await Bun.write(path, JSON.stringify({ repos: [root], view: { collapse_unchanged: true } }));
+  const settings = await loadWorkspace(path);
+  expect(settings.view).toMatchObject({ collapse_unchanged: true, wrap_lines: false, split_diff: false });
+  for (const [wrap_lines, split_diff] of [
+    [true, false],
+    [false, true],
+    [true, true],
+  ]) {
+    const expected = { ...settings, view: { ...settings.view, wrap_lines, split_diff } };
+    await saveWorkspace(structuredClone(expected), path);
+    expect(await loadWorkspace(path)).toEqual(expected);
+  }
+  await Bun.write(path, JSON.stringify({ repos: [root], view: { split_diff: "false" } }));
+  expect((await loadWorkspace(path)).error).toBeTruthy();
 });
 
 test("Discard keeps the staged content and rejects a file saved during confirmation", async () => {

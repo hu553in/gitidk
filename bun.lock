@@ -29,6 +29,9 @@
       },
     },
   },
+  "patchedDependencies": {
+    "@pierre/diffs@1.7.3": "patches/@pierre%2Fdiffs@1.7.3.patch",
+  },
   "packages": {
     "@hugeicons/core-free-icons": ["@hugeicons/core-free-icons@4.5.1", "", {}, "sha512-tufgZAhqSRbGedE6mFWB1lCWwsYa+qnKty6k78H8wJ/fNaAlY64YqP5i8eT9Mnm1I/JJGNRg93ILRmgsgKEMYA=="],
 

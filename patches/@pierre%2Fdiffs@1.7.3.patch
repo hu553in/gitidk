@@ -1,0 +1,7 @@
+diff --git a/dist/components/CodeView.js b/dist/components/CodeView.js
+--- a/dist/components/CodeView.js
++++ b/dist/components/CodeView.js
+@@ -1863 +1863,2 @@
+-		this.search.flushMatches();
++		this.search.flushMatches();
++		if (this.layoutDirtyIndex != null) return this.render();

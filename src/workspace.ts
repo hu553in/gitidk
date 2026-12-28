@@ -13,6 +13,8 @@ const defaults = {
   group_by_parent: true,
   file_tree: true,
   collapse_unchanged: false,
+  wrap_lines: false,
+  split_diff: false,
 };
 
 export async function loadWorkspace(file = path): Promise<Workspace> {

@@ -82,6 +82,9 @@ function menu() {
           action: "group_by_parent",
         },
         { label: labels.tree, checked: view.file_tree, action: "file_tree" },
+        { type: "separator" },
+        { label: labels.wrap, checked: view.wrap_lines, action: "wrap_lines" },
+        { label: labels.split, checked: view.split_diff, action: "split_diff" },
       ],
     },
     {

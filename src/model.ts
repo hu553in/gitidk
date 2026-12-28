@@ -67,6 +67,8 @@ export type View = {
   hide_clean_repos: boolean;
   group_by_parent: boolean;
   collapse_unchanged: boolean;
+  wrap_lines: boolean;
+  split_diff: boolean;
 };
 export type Workspace = {
   repos: string[];
@@ -76,8 +78,7 @@ export type Workspace = {
 };
 export type Editor = "Zed" | "VS Code";
 export type Fold = "all" | "unstaged" | "none";
-export type Command =
-  Fold | "add" | "refresh" | "hide_clean_repos" | "group_by_parent" | "file_tree" | "quit";
+export type Command = Fold | "add" | "refresh" | Exclude<keyof View, "collapse_unchanged"> | "quit";
 export type Update = { add: true } | { remove: string[] } | { toggle: keyof View } | { width: number };
 export type Discard = { kind: "discard"; target: Target; revision: Revision };
 export type Action = Edit | Discard;

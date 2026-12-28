@@ -1,10 +1,66 @@
 import { expect, test } from "bun:test";
-import { DiffHunksRenderer } from "@pierre/diffs";
+import { CodeViewSearchScan, DiffHunksRenderer, type FileDiffMetadata } from "@pierre/diffs";
 import { parseSingleFileDiff } from "../src/regions";
+import { diffItem } from "../src/ui/diffView";
 
 const header = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n";
 
 const options = { diffStyle: "unified", collapsedContextThreshold: 0 } as const;
+
+function find(fileDiff: FileDiffMetadata, diffStyle: "unified" | "split") {
+  const scan = new CodeViewSearchScan(
+    { text: "needle", replaceText: "", caseSensitive: false, wholeWord: false, regex: false },
+    1,
+    () => ({ type: "diff", itemId: fileDiff.name, fileDiff, diffStyle, additionsOnly: false }),
+    10,
+  );
+  while (!scan.finished) scan.advance();
+  return scan.getMatches().map(({ side, lineNumber }) => [side, lineNumber]);
+}
+
+test.each(["unified", "split"] as const)("Find includes both sides and folded context in %s", (diffStyle) => {
+  const raw =
+    header +
+    "@@ -1,1002 +1,1002 @@\n-needle before\n+needle after\n" +
+    " line\n".repeat(1000) +
+    " needle hidden\n";
+  const { fileDiff } = diffItem({ raw, partial: true }, true)!;
+  expect(fileDiff.hunks[0].additionCount).toBe(4);
+  expect(find(fileDiff, diffStyle)).toEqual(
+    expect.arrayContaining([
+      ["deletions", 1],
+      ["additions", 1],
+      ["additions", 1002],
+    ]),
+  );
+});
+
+test("Block actions target the first changed row on the correct side even after folding", () => {
+  const raw =
+    header +
+    "@@ -1,16 +1,17 @@\n-old 1\n-old 2\n+new 1\n+new 2\n" +
+    " unchanged\n".repeat(10) +
+    "-removed\n next\n+added 1\n+added 2\n end\n last\n";
+  const item = diffItem({ raw, partial: true }, true)!;
+  expect(item.fileDiff.hunks).toHaveLength(2);
+  expect(item.annotations).toEqual([
+    { side: "deletions", lineNumber: 1, metadata: { oldStart: 1, newStart: 1, oldCount: 2, newCount: 2 } },
+    { side: "deletions", lineNumber: 13, metadata: { oldStart: 13, newStart: 13, oldCount: 1, newCount: 0 } },
+    { side: "additions", lineNumber: 14, metadata: { oldStart: 15, newStart: 14, oldCount: 0, newCount: 2 } },
+  ]);
+  expect(diffItem({ raw, partial: true }, false)?.annotations).toEqual(item.annotations);
+  expect(diffItem({ raw, partial: false }, true)?.annotations).toEqual([]);
+});
+
+test("Find preserves file line numbers in compact context without enabling partial edits", () => {
+  const raw = header + "@@ -997,7 +997,7 @@\n a\n b\n c\n-needle before\n+needle after\n d\n e\n f\n";
+  const item = diffItem({ raw, partial: false, compact: true }, true)!;
+  expect(find(item.fileDiff, "unified")).toEqual([
+    ["deletions", 1000],
+    ["additions", 1000],
+  ]);
+  expect(item.annotations).toEqual([]);
+});
 
 test("A collapsed diff shows and expands the unchanged lines after the last block", async () => {
   const raw = header + "@@ -1,5 +1,6 @@\n+added\n first\n second\n third\n fourth\n fifth\n";

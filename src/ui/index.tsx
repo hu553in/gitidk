@@ -16,11 +16,11 @@ import { Menu } from "@ui-sdk/react/menu";
 import { useShortcut } from "@ui-sdk/react/shortcuts";
 import { Add01Icon, Folder01Icon } from "@hugeicons/core-free-icons";
 import { labels } from "../labels";
-import { clampSidebar, diffMin, dividerWidth, sidebarMax, sidebarMin } from "../sizing";
+import { clampSidebar, diffMin, dividerWidth, splitDiffMin, sidebarMax, sidebarMin } from "../sizing";
 import type { Command, Selection, Workspace, Update, Target } from "../model";
 import { api, client, send, refresh, signals, statusQuery, message } from "./api";
 import { Repository, Chevron } from "./Sidebar";
-import { ActionsMenu, More } from "./ActionsMenu";
+import { ActionsMenu, menuController, More } from "./ActionsMenu";
 import { afterEdit, dirty, fileOf, folded, layout, leaf, parent, parentLabels, type Layout } from "./state";
 import { Problem, Tool, Icon } from "./controls";
 import { Palette, folds } from "./Palette";
@@ -53,11 +53,11 @@ function watchSize(resize: () => void) {
 function Split({
   savedWidth,
   save,
-  children: [sidebar, detail],
+  children: [sidebar, renderDetail],
 }: {
   savedWidth?: number;
   save: (width: number) => void;
-  children: [ReactNode, ReactNode];
+  children: [ReactNode, (wide: boolean) => ReactNode];
 }) {
   const space = useSyncExternalStore(watchSize, () => window.innerWidth - dividerWidth);
   const [initialWidth] = useState(() =>
@@ -66,7 +66,11 @@ function Split({
   const [preferred, setPreferred] = useState(initialWidth);
   const [draft, setDraft] = useState<number>();
   const start = clampSidebar(preferred, space);
-  const pct = (clampSidebar(draft ?? preferred, space) / space) * 100;
+  const sidebarWidth = clampSidebar(draft ?? preferred, space);
+  const pixels = (percent: number) => clampSidebar(Math.round((space * percent) / 100), space);
+  const pct = (sidebarWidth / space) * 100;
+  const wide = space - sidebarWidth >= splitDiffMin;
+  const detail = useMemo(() => renderDetail(wide), [renderDetail, wide]);
 
   function commit(width: number) {
     if (width === preferred) return;
@@ -80,14 +84,15 @@ function Split({
       layout={[pct, 100 - pct]}
       onLayoutChange={([percent], details) => {
         if (details.reason === "resize") return details.cancel();
-        const width = (space * percent) / 100;
+        const width = pixels(percent);
+        if (width === sidebarWidth) return details.cancel();
         // The SDK must see this move before it can undo it on Escape in the same frame.
-        flushSync(() => setDraft(Math.round(width) === start ? undefined : width));
+        flushSync(() => setDraft(width === start ? undefined : width));
       }}
       onLayoutCommit={([percent], details) => {
         setDraft(undefined);
         if (details.event?.type === "pointercancel") return;
-        const width = Math.round((space * percent) / 100);
+        const width = pixels(percent);
         if (width !== start) commit(width);
       }}
       onClickCapture={function preventRepeatAction(event) {
@@ -223,6 +228,8 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
       case "group_by_parent":
       case "file_tree":
       case "hide_clean_repos":
+      case "wrap_lines":
+      case "split_diff":
         update({ toggle: cmd });
         return;
       case "none":
@@ -245,7 +252,10 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
       }
     }
   }
-  useShortcut("mod+k", () => setPalette(true));
+  useShortcut("mod+k", () => {
+    menuController.close();
+    setPalette(true);
+  });
   useEffect(() => {
     signals.command = run;
     return () => {
@@ -294,7 +304,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                 </ToolbarButton>
               ))}
             </Toolbar>
-            <Menu>
+            <Menu controller={menuController}>
               <div className="tree">
                 {notice && <Problem text={notice} onClose={() => setNotice("")} />}
                 {newlyHidden && (
@@ -384,34 +394,38 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
             </Menu>
           </aside>
         </ResizablePanel>
-        <ResizablePanel className="detail" minSize={`${diffMin}px`}>
-          {target && selectedStatus ? (
-            <DiffPane
-              key={JSON.stringify(selected)}
-              target={target}
-              status={selectedStatus}
-              collapsed={view.collapse_unchanged}
-              toggle={() => update({ toggle: "collapse_unchanged" })}
-              switchSide={switchSide}
-              close={() => {
-                sidebarFocusTarget(target.root)?.focus({ preventScroll: true });
-                select(null);
-              }}
-              callbacks={callbacks}
-            />
-          ) : (
-            <Empty
-              count={repos.length}
-              loading={loading}
-              failed={failed}
-              changes={entries.reduce(
-                (n, { status }) => n + (status?.staged.length ?? 0) + (status?.changes.length ?? 0),
-                0,
-              )}
-              add={() => run("add")}
-            />
-          )}
-        </ResizablePanel>
+        {(wide) => (
+          <ResizablePanel className="detail" minSize={`${diffMin}px`}>
+            {target && selectedStatus ? (
+              <DiffPane
+                key={JSON.stringify(selected)}
+                target={target}
+                status={selectedStatus}
+                split={view.split_diff && wide}
+                wrap={view.wrap_lines}
+                collapsed={view.collapse_unchanged}
+                toggle={() => update({ toggle: "collapse_unchanged" })}
+                switchSide={switchSide}
+                close={() => {
+                  sidebarFocusTarget(target.root)?.focus({ preventScroll: true });
+                  select(null);
+                }}
+                callbacks={callbacks}
+              />
+            ) : (
+              <Empty
+                count={repos.length}
+                loading={loading}
+                failed={failed}
+                changes={entries.reduce(
+                  (n, { status }) => n + (status?.staged.length ?? 0) + (status?.changes.length ?? 0),
+                  0,
+                )}
+                add={() => run("add")}
+              />
+            )}
+          </ResizablePanel>
+        )}
       </Split>
       <Palette open={palette} setOpen={setPalette} execute={run} view={view} />
     </>
