@@ -1,10 +1,11 @@
-import { expect, test, afterEach } from "bun:test";
+import { expect, test, afterEach, spyOn } from "bun:test";
 import { mkdtemp, rm, realpath, symlink, readlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadWorkspace, saveWorkspace } from "../src/workspace";
 import { discard } from "../src/discard";
 import { status, git } from "../src/git";
+import { open } from "../src/open";
 import type { Discard } from "../src/model";
 
 const dirs: string[] = [];
@@ -15,6 +16,52 @@ async function temp() {
 }
 afterEach(async () => {
   for (const root of dirs.splice(0)) await rm(root, { recursive: true, force: true });
+});
+
+test("Terminal opens only existing folders, derives the group from the root and checks the current handler", async () => {
+  const parent = await temp();
+  const root = join(parent, "repo");
+  const path = "src/ui's $(echo hello)";
+  const file = path + "/file";
+  await Bun.write(join(root, file), "text");
+  await symlink("..", join(root, "link"));
+  const launches: string[][] = [];
+  let handler = "/Applications/My Terminal.app";
+  const spawn = spyOn(Bun, "spawn").mockImplementation(((args: string[]) => {
+    const lookup = args[0] === "/usr/bin/osascript";
+    if (!lookup) launches.push(args);
+    return {
+      stdout: new Response(lookup ? handler + "\n" : "").body,
+      stderr: new Response("").body,
+      exited: Promise.resolve(0),
+    };
+  }) as typeof Bun.spawn);
+  try {
+    const app = "Terminal";
+    await open({ root, app });
+    await open({ root, path, app });
+    await open({ root, app, group: true });
+    await open({ root, app: "Rex", group: true });
+    await expect(open({ root, app: "Rex", path: file })).rejects.toThrow();
+    await open({ root, path: file, app: "Finder" });
+    await open({ root, path: file, app: "Zed" });
+    for (const invalid of ["..", parent, "missing", file, "link", "link/repo"]) {
+      await expect(open({ root, app, path: invalid })).rejects.toThrow();
+    }
+    handler = "";
+    await expect(open({ root, app })).rejects.toThrow("No default terminal");
+    const terminal = ["/usr/bin/open", "-a", "/Applications/My Terminal.app"];
+    expect(launches).toEqual([
+      [...terminal, root],
+      [...terminal, join(root, path)],
+      [...terminal, parent],
+      ["/usr/bin/open", "-b", "com.superlogical.rex", parent],
+      ["/usr/bin/open", "-R", join(root, file)],
+      ["/usr/bin/open", "-b", "dev.zed.Zed", join(root, file)],
+    ]);
+  } finally {
+    spawn.mockRestore();
+  }
 });
 
 test("Read existing settings and protect unreadable settings or a dangling link", async () => {

@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Change, Status } from "./model";
 
 const inherited = [
@@ -18,7 +18,7 @@ const inherited = [
   "ICASE_PATHSPECS",
 ];
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const maxPatch = 5 * 1024 * 1024;
+export const maxPatch = 5 * 1024 * 1024;
 
 export async function run(
   root: string,
@@ -79,6 +79,13 @@ export function checkPath(path: string) {
   if (path.endsWith("/")) throw Error("Open the nested Git repository separately.");
   if (path.includes("\0") || path.split("/").some((part) => !part || part === "." || part === ".."))
     throw Error("Invalid Git path");
+}
+
+export function checkDirectory(path: string) {
+  for (let dir = path; dir !== dirname(dir); dir = dirname(dir)) {
+    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory())
+      throw Error("Choose an existing folder without symbolic links.");
+  }
 }
 
 export async function checkRoot(root: string) {

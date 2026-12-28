@@ -21,16 +21,17 @@ import {
   GitCommitIcon,
   MoreHorizontalIcon,
   RefreshIcon,
+  TerminalIcon,
   VisualStudioCodeIcon,
 } from "@hugeicons/core-free-icons";
-import type { Editor, Status } from "../model";
+import type { OpenTarget, Status, Terminal } from "../model";
 import { labels } from "../labels";
 import { api, message, refresh, send } from "./api";
 import { Icon, type Glyph } from "./controls";
 import { useOperations, type Callbacks } from "./operations";
 import { leaf, parent, rev } from "./state";
 
-type Subject = { group: string } | { root: string; path?: string };
+type Subject = { group: string } | { root: string; path?: string; folder?: true };
 
 export const menuController = createMenuController<Subject>();
 
@@ -76,28 +77,46 @@ type Props = {
   repos: string[];
   statusFor: (root: string) => Status | undefined;
   remove: (roots: string[]) => void;
+  notify: (message: string) => void;
   callbacks: Callbacks;
 };
 
-export function ActionsMenu({ repos, statusFor, remove, callbacks }: Props) {
-  const { data: editors = [] } = useQuery({ queryKey: ["editors"], queryFn: () => api.editors() });
+export function ActionsMenu({ repos, statusFor, remove, notify, callbacks }: Props) {
+  const { data: apps = [] } = useQuery({ queryKey: ["installedApps"], queryFn: () => api.installedApps() });
+  const editors = apps.filter((name) => name !== "Rex");
+  const terminals: Terminal[] = apps.includes("Rex") ? ["Terminal", "Rex"] : ["Terminal"];
+  function terminalItems(open: (app: Terminal) => void) {
+    return terminals.map((app) => (
+      <MenuItem key={app} onSelect={() => open(app)}>
+        <Icon icon={TerminalIcon} />
+        Open in {app}
+      </MenuItem>
+    ));
+  }
   return (
     <MenuContent<Subject> className="actions-menu" align="end" sideOffset={4}>
       {({ payload }) => {
         if (!payload) return null;
         if ("group" in payload) {
           const roots = repos.filter((root) => parent(root) === payload.group);
+          if (!roots.length) return null;
+          const open = (app: Terminal) =>
+            api.open({ root: roots[0], app, group: true }).catch((e) => notify(message(e)));
           return (
-            <MenuItem onSelect={() => remove(roots)}>
-              <Icon icon={FolderRemoveIcon} />
-              Remove group from list ({roots.length})
-            </MenuItem>
+            <>
+              {terminalItems(open)}
+              <MenuSeparator />
+              <MenuItem onSelect={() => remove(roots)}>
+                <Icon icon={FolderRemoveIcon} />
+                Remove group from list ({roots.length})
+              </MenuItem>
+            </>
           );
         }
         const { root, path } = payload;
         const status = !path && statusFor(root);
         const report = (e: unknown) => callbacks.notify(root, message(e));
-        const open = (app: Editor | "Finder") => api.open({ root, path, app }).catch(report);
+        const open = (app: OpenTarget["app"]) => api.open({ root, path, app }).catch(report);
         const copyHash = (short: boolean) => api.copyHash({ root, short }).catch(report);
         return (
           <>
@@ -117,6 +136,7 @@ export function ActionsMenu({ repos, statusFor, remove, callbacks }: Props) {
                 Open in {editor}
               </MenuItem>
             ))}
+            {(!path || payload.folder) && terminalItems(open)}
             <MenuItem onSelect={() => open("Finder")}>
               <Icon icon={AppleFinderIcon} />
               Reveal in Finder

@@ -595,6 +595,11 @@ kbd {
 .show-hidden,
 .sidebar-empty button {
   color: var(--blue);
+  cursor: pointer;
+}
+.show-hidden:hover,
+.sidebar-empty button:hover {
+  color: color-mix(in srgb, var(--blue), white 38%);
 }
 .file-header {
   border-bottom: 1px solid var(--line);
@@ -670,6 +675,38 @@ kbd {
 .diff-note {
   line-height: 1.5;
   text-wrap: balance;
+}
+.image-pane {
+  display: flex;
+  flex: 1;
+  container-type: size;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.image-pane button {
+  flex: none;
+  margin: auto;
+  cursor: zoom-in;
+}
+.image-pane button:active:enabled {
+  filter: none;
+}
+.image-pane button:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.image-pane button[aria-pressed="true"] {
+  cursor: zoom-out;
+}
+.image-pane img {
+  max-width: 100cqw;
+  max-height: 100cqh;
+  background: repeating-conic-gradient(var(--hover-strong) 0 25%, transparent 0 50%) 0 0 / 16px 16px
+    var(--surface);
+}
+.image-pane [aria-pressed="true"] img {
+  max-width: none;
+  max-height: none;
 }
 .empty {
   position: relative;

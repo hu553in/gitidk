@@ -1,10 +1,13 @@
-import { join } from "node:path";
-import type { Bridge, Editor } from "./model";
-import { checkPath } from "./repository";
+import { dirname, isAbsolute, join } from "node:path";
+import type { InstalledApp, OpenTarget } from "./model";
+import { checkDirectory, checkPath } from "./repository";
 
-const editorBundles: Record<Editor, string> = {
+const appBundles: Record<InstalledApp, string> = {
   Zed: "dev.zed.Zed",
   "VS Code": "com.microsoft.VSCode",
+  // Rex 1.0.2 opens folders but doesn't register for public.unix-executable.
+  // Revisit this separate entry if Rex adds default terminal support.
+  Rex: "com.superlogical.rex",
 };
 
 const detectScript = `
@@ -15,31 +18,54 @@ const detectScript = `
   }
 `;
 
-export async function editors(): Promise<Editor[]> {
+const terminalScript = `
+  ObjC.import("AppKit")
+  const type = $.NSClassFromString("UTType").typeWithIdentifier("public.unix-executable")
+  const app = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenContentType(type)
+  app.isNil() ? "" : ObjC.unwrap(app.path)
+`;
+
+async function lookup(script: string, ...args: string[]) {
   try {
-    const child = Bun.spawn(
-      ["/usr/bin/osascript", "-l", "JavaScript", "-e", detectScript, "--", ...Object.values(editorBundles)],
-      { stdin: "ignore", stdout: "pipe", stderr: "ignore" },
-    );
+    const child = Bun.spawn(["/usr/bin/osascript", "-l", "JavaScript", "-e", script, "--", ...args], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+    });
     const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-    if (code !== 0) return [];
-    const found = out.trim().split(",");
-    return (Object.keys(editorBundles) as Editor[]).filter((name) => found.includes(editorBundles[name]));
+    return code === 0 ? out.trim() : "";
   } catch {
-    return [];
+    return "";
   }
 }
 
-export async function open({ root, path, app }: Bridge["bun"]["requests"]["open"]["params"]): Promise<void> {
-  let target = root;
+export async function installedApps(): Promise<InstalledApp[]> {
+  const found = (await lookup(detectScript, ...Object.values(appBundles))).split(",");
+  return (Object.keys(appBundles) as InstalledApp[]).filter((name) => found.includes(appBundles[name]));
+}
+
+export async function open({ root, path, app, group }: OpenTarget): Promise<void> {
+  const terminal = app === "Terminal" || app === "Rex";
+  if (group !== undefined && (!terminal || group !== true || path !== undefined))
+    throw Error("Invalid parent folder request.");
+  let target = group ? dirname(root) : root;
   if (path !== undefined) {
     if (typeof path !== "string") throw Error("Invalid Git path");
     checkPath(path);
     target = join(root, path);
   }
-  if (app !== "Finder" && (typeof app !== "string" || !Object.hasOwn(editorBundles, app)))
-    throw Error("Unsupported application");
-  const args = app === "Finder" ? ["-R"] : ["-b", editorBundles[app]];
+  let args: string[];
+  if (app === "Terminal") {
+    const handler = await lookup(terminalScript);
+    if (!isAbsolute(handler) || !handler.endsWith(".app"))
+      throw Error("No default terminal application found.");
+    args = ["-a", handler];
+  } else {
+    if (app !== "Finder" && (typeof app !== "string" || !Object.hasOwn(appBundles, app)))
+      throw Error("Unsupported application");
+    args = app === "Finder" ? ["-R"] : ["-b", appBundles[app]];
+  }
+  if (terminal) checkDirectory(target);
   const child = Bun.spawn(["/usr/bin/open", ...args, target], {
     stdin: "ignore",
     stdout: "ignore",

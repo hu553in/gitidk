@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, test, expect, setDefaultTimeout } from "bun:test";
-import { chmod, mkdtemp, realpath, rm, unlink } from "node:fs/promises";
+import { chmod, mkdtemp, realpath, rm, symlink, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { branches, commitHash, edit, git, patch, push, status } from "../src/git";
@@ -22,7 +22,7 @@ const env = {
 const original = new Map(Object.keys(env).map((key) => [key, process.env[key]]));
 const command = (...args: string[]) => git(root, args);
 const regions = (raw: string) => locateRegions(parseSingleFileDiff(raw, true)!).map(({ region }) => region);
-const write = (name: string, text: string) => Bun.write(join(root, name), text);
+const write = (name: string, data: string | Uint8Array) => Bun.write(join(root, name), data);
 const move = (s: Status, side: Side, files = s[side]) =>
   edit({ kind: "files", root, side, revision: s, files });
 const commit = (s: Status, message = "Prepare\n\nNotes") =>
@@ -114,6 +114,89 @@ test("Editing a middle block with offsets preserves CRLF, EOF and unrelated work
   await edit(await middle("staged"));
   expect(await command("show", ":" + name)).toBe(update.replace("middle", "line 7"));
   expect(await Bun.file(join(root, name)).text()).toBe(update + "!");
+});
+
+const png = await Bun.file(join(import.meta.dir, "../icon.iconset/icon_16x16.png")).bytes();
+const imageURL = (data: Uint8Array, format = "png") =>
+  "data:image/" + format + ";base64," + Buffer.from(data).toString("base64");
+
+test("Image diffs keep HEAD, index and working bytes separate across both sides and a rename", async () => {
+  const path = "art [1].PNG";
+  const staged = await new Bun.Image(png).rotate(90).png().bytes();
+  const edited = await new Bun.Image(png).flip().png().bytes();
+  const preview = async (side: Side) => patch({ root, side, file: (await status(root))[side][0] });
+  await write(path, png);
+  expect((await preview("changes")).images).toEqual({ after: imageURL(png) });
+  await command("add", "-N", path);
+  expect((await preview("changes")).images).toEqual({ after: imageURL(png) });
+  await command("add", path);
+  await write(path, edited);
+  expect((await preview("staged")).images).toEqual({ after: imageURL(png) });
+  await command("commit", "-qm", "base");
+  await write(path, png);
+  await chmod(join(root, path), 0o755);
+  expect((await preview("changes")).note).toBe("File mode changed.");
+  await chmod(join(root, path), 0o644);
+  await write(path, staged);
+  await command("add", path);
+  await write(path, edited);
+  expect((await preview("staged")).images).toEqual({ before: imageURL(png), after: imageURL(staged) });
+  expect((await preview("changes")).images).toEqual({ before: imageURL(staged), after: imageURL(edited) });
+  await unlink(join(root, path));
+  expect((await preview("changes")).images).toEqual({ before: imageURL(staged) });
+  await command("add", path);
+  expect((await preview("staged")).images).toEqual({ before: imageURL(png) });
+  await write("new.png", png);
+  await command("add", "new.png");
+  const rename = await preview("staged");
+  expect(rename.images).toEqual({ before: imageURL(png), after: imageURL(png) });
+  expect(rename.note).toBe("File renamed without content changes.");
+});
+
+test("JPEG and WebP previews keep the original encoding and fall back for unsupported data", async () => {
+  const preview = (path: string) => patch({ root, side: "changes", file: { path, code: "?" } });
+  for (const format of ["jpeg", "webp"] as const) {
+    const data = await new Bun.Image(png)[format]().bytes();
+    const path = "preview." + format;
+    await write(path, data);
+    expect((await preview(path)).images).toEqual({ after: imageURL(data, format) });
+  }
+  await write("a.svg", "<svg></svg>");
+  expect((await preview("a.svg")).raw).toContain("+<svg>");
+  await write("a.png", "version https://git-lfs.github.com/spec/v1\n");
+  expect((await preview("a.png")).raw).toContain("+version ");
+  await write("a.png", png.subarray(0, 40));
+  expect((await preview("a.png")).note).toBe("Binary file.");
+  await write("a.png", Buffer.concat([png, Buffer.alloc(5 * 1024 * 1024)]));
+  expect((await preview("a.png")).images).toBeUndefined();
+});
+
+test("A broken index image cannot borrow the HEAD or working image on either side", async () => {
+  await write("a.png", png);
+  await command("add", "a.png");
+  await command("commit", "-qm", "base");
+  await write("a.png", png.subarray(0, 40));
+  await command("add", "a.png");
+  await write("a.png", png);
+  const current = await status(root);
+  for (const side of ["staged", "changes"] as const) {
+    const p = await patch({ root, side, file: current[side][0] });
+    expect(p.images).toBeUndefined();
+    expect(p.note).toBe("Binary file.");
+  }
+});
+
+test("Image previews refuse paths outside the requested change and never follow links", async () => {
+  const preview = (path: string) => patch({ root, side: "changes", file: { path, code: "?" } });
+  await Bun.write(join(temp, "outside.png"), png);
+  await symlink("../outside.png", join(root, "link.png"));
+  await symlink("..", join(root, "parent"));
+  expect((await preview("link.png")).note).toBe("Symbolic link.");
+  await expect(preview("parent/outside.png")).rejects.toThrow();
+  await expect(preview("../outside.png")).rejects.toThrow();
+  await write("clean.png", png);
+  await command("add", "clean.png");
+  await expect(preview("clean.png")).rejects.toThrow();
 });
 
 test("Only the compact diff fallback marks missing context, even for non-UTF-8 data", async () => {

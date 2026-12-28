@@ -299,7 +299,7 @@ function FileList({
           <span className="truncate flex-1">{entry.label}</span>
           <span className="inline-tools">
             {moveButton(entry.files, entry.path)}
-            <More root={root} path={entry.path} />
+            <More root={root} path={entry.path} folder />
           </span>
         </summary>
         {entry.children.map(row)}

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useShortcut } from "@ui-sdk/react/shortcuts";
 import { canUseWASM, DEFAULT_CODE_VIEW_FILE_METRICS } from "@pierre/diffs";
@@ -108,6 +108,53 @@ const options = {
 let patchVersion = 0;
 const versionPatch = (data: Patch) => ({ ...data, version: ++patchVersion });
 
+function ImagePane({ src, alt }: { src: string; alt: string }) {
+  const pane = useRef<HTMLDivElement>(null);
+  const image = useRef<HTMLImageElement>(null);
+  const [size, setSize] = useState<"small" | "fit" | "full">("small");
+  useLayoutEffect(() => {
+    const box = pane.current!;
+    const img = image.current!;
+    function measure() {
+      const fits = img.naturalWidth <= box.offsetWidth && img.naturalHeight <= box.offsetHeight;
+      setSize((current) => (fits ? "small" : current === "full" ? "full" : "fit"));
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    img.addEventListener("load", measure);
+    return () => {
+      observer.disconnect();
+      img.removeEventListener("load", measure);
+    };
+  }, []);
+  const full = size === "full";
+  return (
+    <div className="image-pane" ref={pane}>
+      <button
+        type="button"
+        disabled={size === "small"}
+        aria-label={size === "small" ? alt : alt + (full ? ", fit to pane" : ", show actual size")}
+        aria-pressed={full}
+        onClick={(event) => {
+          setSize(full ? "fit" : "full");
+          if (full || event.detail === 0) return;
+          const img = image.current!;
+          const box = pane.current!;
+          const bounds = img.getBoundingClientRect();
+          const paneBounds = box.getBoundingClientRect();
+          const x = ((event.clientX - bounds.left) / bounds.width) * img.naturalWidth;
+          const y = ((event.clientY - bounds.top) / bounds.height) * img.naturalHeight;
+          const left = x - (event.clientX - paneBounds.left);
+          const top = y - (event.clientY - paneBounds.top);
+          requestAnimationFrame(() => box.scrollTo(left, top));
+        }}
+      >
+        <img ref={image} src={src} alt={alt} draggable={false} />
+      </button>
+    </div>
+  );
+}
+
 export function DiffPane({
   target,
   status,
@@ -129,6 +176,7 @@ export function DiffPane({
     gcTime: 0,
   });
   const data = patch.isError ? undefined : patch.data;
+  const [failedPreview, setFailedPreview] = useState<number>();
   const codeView = useRef<CodeViewHandle<Region, undefined>>(null);
   const container = useRef<HTMLDivElement>(null);
   const position = useRef(0);
@@ -212,11 +260,24 @@ export function DiffPane({
           <Tool className="ml-1.5" icon={Cancel01Icon} label="Close diff" onClick={close} />
         </div>
       </header>
-      {detail && data?.note && <p className="hint">{data.note}</p>}
+      {(detail || data?.images) && data?.note && <p className="hint">{data.note}</p>}
       {patch.error ? (
         <Problem text={patch.error.message} />
       ) : parsed?.error ? (
         <Problem text={parsed.error} />
+      ) : data?.images && data.version === failedPreview ? (
+        <div className="diff-note">Binary file.</div>
+      ) : data?.images ? (
+        <div
+          key={data.version}
+          className="flex min-h-0 flex-1 gap-4 p-4"
+          onErrorCapture={() => setFailedPreview(data.version)}
+        >
+          {data.images.before && (
+            <ImagePane src={data.images.before} alt={"Before, " + (file.oldPath ?? file.path)} />
+          )}
+          {data.images.after && <ImagePane src={data.images.after} alt={"After, " + file.path} />}
+        </div>
       ) : !items ? (
         <div className="diff-note">
           {patch.isPending ? "Loading diff…" : data?.note || "No textual differences."}

@@ -17,7 +17,13 @@ export type Status = Revision & {
 };
 export type Selection = { root: string; side: Side; path: string };
 export type Target = { root: string; side: Side; file: Change };
-export type Patch = { raw: string; note?: string; partial: boolean; compact?: boolean };
+export type Patch = {
+  raw: string;
+  note?: string;
+  partial: boolean;
+  compact?: boolean;
+  images?: { before?: string; after?: string };
+};
 export type Region = {
   oldStart: number;
   newStart: number;
@@ -76,7 +82,11 @@ export type Workspace = {
   width?: number;
   error?: string;
 };
-export type Editor = "Zed" | "VS Code";
+export type InstalledApp = "Zed" | "VS Code" | "Rex";
+export type Terminal = "Terminal" | "Rex";
+export type OpenTarget =
+  | { root: string; path?: string; app: InstalledApp | "Finder" | "Terminal"; group?: never }
+  | { root: string; app: Terminal; group: true; path?: never };
 export type Fold = "all" | "unstaged" | "none";
 export type Command = Fold | "add" | "refresh" | Exclude<keyof View, "collapse_unchanged"> | "quit";
 export type Update = { add: true } | { remove: string[] } | { toggle: keyof View } | { width: number };
@@ -92,8 +102,8 @@ export type Bridge = {
       copyHash: { params: { root: string; short: boolean }; response: void };
       patch: { params: Target; response: Patch };
       edit: { params: Action; response: CommitResult | undefined };
-      editors: { params: undefined; response: Editor[] };
-      open: { params: { root: string; path?: string; app: Editor | "Finder" }; response: void };
+      installedApps: { params: undefined; response: InstalledApp[] };
+      open: { params: OpenTarget; response: void };
     };
     messages: { copy: string; quit: boolean };
   };

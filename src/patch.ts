@@ -1,10 +1,11 @@
 import { lstatSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { diffAcceptRejectHunk } from "@pierre/diffs";
 import { createTwoFilesPatch } from "diff";
 import type { Edit, Target, Patch } from "./model";
-import { run, git, checkRoot, checkPath, configValues } from "./repository";
+import { run, git, checkDirectory, checkRoot, checkPath, configValues } from "./repository";
+import { readImages } from "./images";
 import { isFullChangeDiff, locateRegions, parseSingleFileDiff } from "./regions";
 
 const args = [
@@ -23,7 +24,8 @@ const args = [
 ];
 const notice = (note: string, raw = ""): Patch => ({ note, raw, partial: false });
 
-async function readPatch({ root, file, side }: Target) {
+async function readPatch(target: Target) {
+  const { root, file, side } = target;
   const { path, oldPath } = file;
   if (file.conflict) return notice("Resolve this merge conflict in your editor, then stage the file.");
   if (file.dirtyOnly) return notice("This submodule has uncommitted changes. Open it separately.");
@@ -36,6 +38,7 @@ async function readPatch({ root, file, side }: Target) {
   if (file.submodule) opts.push("--ignore-submodules=none", "--submodule=short");
   let paths = oldPath ? [oldPath, path] : [path];
   if (untracked) {
+    checkDirectory(dirname(join(root, path)));
     const info = lstatSync(join(root, path));
     if (!info.isFile() && !info.isSymbolicLink())
       return notice("Only regular files and symbolic links can be previewed.");
@@ -49,7 +52,15 @@ async function readPatch({ root, file, side }: Target) {
   if (!bytes) return notice("Diff exceeds 5 MiB. Only whole-file actions are available.");
   const raw = bytes.toString();
   if (!raw) return notice(untracked ? "Empty file." : "No textual differences.");
-  if (bytes.includes(0) || /^Binary files .* differ$/m.test(raw)) return notice("Binary file.");
+  const binary = bytes.includes(0) || /^Binary files .* differ$/m.test(raw);
+  if (binary || (oldPath && !raw.includes("\n@@ "))) {
+    const note = binary ? "Binary file." : "File renamed without content changes.";
+    if (!file.submodule && /\.(png|jpe?g|webp)$/i.test(path)) {
+      const images = await readImages(target, [...args, ...opts]);
+      if (images) return { raw: "", partial: false, images, note: binary ? undefined : note };
+    }
+    return notice(note);
+  }
   const utf8 = bytes.equals(Buffer.from(raw));
   if (!utf8 || !full) {
     const note = utf8
@@ -61,7 +72,6 @@ async function readPatch({ root, file, side }: Target) {
   if (/^((new|deleted) file mode|index .*|old mode|new mode) 120000$/m.test(raw))
     return notice("Symbolic link.", raw);
   if (!raw.includes("\n@@ ")) {
-    if (oldPath) return notice("File renamed without content changes.");
     return notice(/^old mode /m.test(raw) ? "File mode changed." : "No textual differences.");
   }
   if (file.code !== "M" || oldPath) return { raw, partial: false };

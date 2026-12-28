@@ -387,6 +387,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
               </div>
               <ActionsMenu
                 repos={repos}
+                notify={setNotice}
                 statusFor={statusFor}
                 remove={(remove) => update({ remove })}
                 callbacks={callbacks}

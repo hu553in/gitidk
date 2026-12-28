@@ -50,7 +50,9 @@ Press **⌘R** to reload the local Git status of all repositories and refresh th
 
 Click a file to open its diff. Use the chevrons in the header to expand or collapse unchanged lines. The green plus marks staged changes, the amber dot marks unstaged changes, and the red warning marks a conflict. When a file has both staged and unstaged changes, click that status in the diff header to switch between them.
 
-Press **⌘F** to search the open diff, including removed lines and collapsed context. With focus in Find or the diff, use **⌘G** for the next match, **⇧⌘G** for the previous one, and **Esc** to close Find. In the search field, **Enter** and **⇧Enter** also step forward and back. In a compact diff, Find searches only the lines GitIDK loaded.
+GitIDK previews PNG, JPEG, and WebP images up to 5 MiB and 16,777,216 pixels each. The old image appears on the left and the new one on the right in either diff mode. Added and deleted files show one image. Click a scaled image or focus it and press **Enter** or **Space** to see it at actual size. Repeat to fit it back in the pane. SVG files use the text diff.
+
+Press **⌘F** to search the open text diff, including removed lines and collapsed context. With focus in Find or the diff, use **⌘G** for the next match, **⇧⌘G** for the previous one, and **Esc** to close Find. In the search field, **Enter** and **⇧Enter** also step forward and back. In a compact diff, Find searches only the lines GitIDK loaded.
 
 Diffs start in a unified view with horizontal scrolling. Use **⌘K** or the **View** menu to turn on **Wrap long lines in diffs** or **Show diffs side by side**. GitIDK remembers both settings independently. In side-by-side view, Find counts matches on unchanged lines once per column. If the pane gets too narrow for two columns, GitIDK switches to a unified view until you widen it again.
 
@@ -100,6 +102,8 @@ The **…** menu next to the branch name contains these actions.
 Choose **… → Copy path** on a file or folder, then select **Relative to repository root** or **Absolute**.
 
 **Reveal in Finder** works for files, folders, and repositories. If macOS detects Zed or VS Code, the menu also offers to open the item in that editor.
+
+Choose **… → Open in Terminal** on a repository, folder, or group. GitIDK uses the macOS app for Unix executables. If Rex is installed, **Open in Rex** appears alongside it. Both commands open the parent folder for a group.
 
 ## Settings
 

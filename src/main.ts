@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { status, branches, commitHash, patch, edit } from "./git";
 import { discard } from "./discard";
 import { labels } from "./labels";
-import { editors, open } from "./open";
+import { installedApps, open } from "./open";
 import { findRoot, loadWorkspace, saveWorkspace, observe } from "./workspace";
 import { clampSidebar, windowMinHeight, windowMinWidth } from "./sizing";
 import type { Bridge, Action, Update, Workspace, Command } from "./model";
@@ -208,7 +208,7 @@ const rpc = BrowserView.defineRPC<Bridge>({
         return patch(target);
       },
       edit: perform,
-      editors,
+      installedApps,
       open: (target) => {
         registered(target.root);
         return open(target);
