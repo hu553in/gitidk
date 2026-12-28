@@ -9,18 +9,19 @@ import {
   UnfoldLessIcon,
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
-import type { Target, Status, Region } from "../model";
+import type { Target, Status, Region, Selection } from "../model";
 import { locateRegions, parseSingleFileDiff } from "../regions";
 import { api, message } from "./api";
 import { sidebarFocusTarget, useOperations, type Callbacks } from "./operations";
 import { FileIcon, FileTools, Tool, Problem, StateMark, type FileState } from "./controls";
-import { leaf, parent, rev } from "./state";
+import { fileOf, leaf, parent, rev } from "./state";
 
 type Props = {
   target: Target;
   status: Status;
   collapsed: boolean;
   toggle: () => void;
+  switchSide: (next: Selection, keyboard: boolean) => void;
   close: () => void;
   callbacks: Callbacks;
 };
@@ -89,7 +90,6 @@ const options = {
   hunkSeparators: "line-info",
   collapsedContextThreshold: 0,
   lineDiffType: "word-alt",
-  tokenizeMaxLength: 400_000,
   tokenizeMaxLineLength: 5000,
 } as const;
 
@@ -108,7 +108,7 @@ function DiffView({
   return <FileDiff {...props} />;
 }
 
-export function DiffPane({ target, status, collapsed, toggle, close, callbacks }: Props) {
+export function DiffPane({ target, status, collapsed, toggle, switchSide, close, callbacks }: Props) {
   const { root, side, file } = target;
   const actions = useOperations(root, status, callbacks);
   const stage = side === "changes";
@@ -153,6 +153,9 @@ export function DiffPane({ target, status, collapsed, toggle, close, callbacks }
   const stateLabel = stateLabels[state];
   const changeKind = changeKinds[file.code];
   const stateTitle = changeKind ? `${stateLabel} · ${changeKind}` : stateLabel;
+  const other: Selection = { root, path: file.path, side: stage ? "staged" : "changes" };
+  const canSwitch = !!fileOf(status, other);
+  const switchLabel = stage ? "Switch to staged changes" : "Switch to unstaged changes";
   return (
     <>
       <header className="file-header electrobun-webkit-app-region-drag">
@@ -163,7 +166,12 @@ export function DiffPane({ target, status, collapsed, toggle, close, callbacks }
         <span className="crumb truncate" title={root}>
           {[leaf(root), parent(file.path)].filter(Boolean).join(" / ")}
         </span>
-        <StateMark state={state} label={stateLabel} title={stateTitle} />
+        <StateMark
+          state={state}
+          label={stateLabel}
+          title={canSwitch ? `${stateTitle} · ${switchLabel}` : stateTitle}
+          onClick={canSwitch ? (event) => switchSide(other, event.detail === 0) : undefined}
+        />
         <div className="header-tools electrobun-webkit-app-region-no-drag">
           {detail && (
             <>

@@ -34,6 +34,7 @@ export function Chevron({ open }: { open: boolean }) {
 type Toggle = (part: keyof Layout, event: MouseEvent) => void;
 type Props = {
   root: string;
+  parentLabel?: string;
   status?: Status;
   error?: string;
   dismiss?: () => void;
@@ -50,6 +51,7 @@ export function Repository(props: Props) {
   const [branches, setBranches] = useState(false);
   const {
     root,
+    parentLabel,
     status: s,
     error,
     layout: { open },
@@ -67,12 +69,16 @@ export function Repository(props: Props) {
           type="button"
           className="repo-open flex min-w-0 flex-1 items-center"
           aria-expanded={open}
+          aria-label={parentLabel ? `${leaf(root)} · ${parentLabel}` : undefined}
           onClick={(e) => toggle("open", e)}
           title={root}
         >
           <Chevron open={open} />
           <Icon icon={RepositoryIcon} />
-          <span className="truncate name">{leaf(root)}</span>
+          <span className="repo-ident">
+            <span className="truncate name">{leaf(root)}</span>
+            {parentLabel && <bdi className="repo-path truncate">{parentLabel}</bdi>}
+          </span>
           {error && (
             <span className="warning" role="img" title="Repository error" aria-label="Repository error">
               <Icon icon={Alert02Icon} size={14} />
@@ -152,6 +158,7 @@ function Content({
       : upstream
         ? "Push to " + s.upstream
         : labels.upstreamMismatch + ". Push from the terminal.";
+  const commit = () => actions.commit(draft, false, () => setDraft(""));
   return (
     <>
       <div className="composer">
@@ -161,6 +168,20 @@ function Content({
           value={draft}
           disabled={actions.busy}
           onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              e.key !== "Enter" ||
+              !e.metaKey ||
+              e.ctrlKey ||
+              e.altKey ||
+              e.shiftKey ||
+              e.nativeEvent.isComposing ||
+              e.keyCode === 229
+            )
+              return;
+            e.preventDefault();
+            if (!e.repeat && canCommit) commit();
+          }}
           placeholder={`Commit message for ${detached ? "detached HEAD" : s.branch}`}
         />
         <div className="commit-row grid grid-cols-3 gap-1.5">
@@ -168,8 +189,9 @@ function Content({
             type="button"
             className="primary"
             disabled={!canCommit}
-            title={conflictTitle}
-            onClick={() => actions.commit(draft, false, () => setDraft(""))}
+            title={conflictTitle ?? "Commit staged changes (⌘Enter in the message field)"}
+            aria-keyshortcuts="Meta+Enter"
+            onClick={commit}
           >
             <Icon icon={Tick02Icon} />
             Commit

@@ -120,11 +120,38 @@ export function FileIcon({ path }: { path: string }) {
   );
 }
 export type FileState = Side | "conflict";
-export function StateMark({ state, title, label }: { state: FileState; title: string; label?: string }) {
-  return (
-    <span className="state-mark" data-state={state} title={title} role="img" aria-label={title}>
+export function StateMark({
+  state,
+  title,
+  label,
+  onClick,
+}: {
+  state: FileState;
+  title: string;
+  label?: string;
+  onClick?: ComponentProps<"button">["onClick"];
+}) {
+  const props = { "data-state": state, title, "aria-label": title };
+  const content = (
+    <>
       {state !== "changes" && <Icon icon={state === "staged" ? Add01Icon : Alert02Icon} size={12} />}
       {label && <span>{label}</span>}
+    </>
+  );
+  if (onClick)
+    return (
+      <button
+        type="button"
+        className="state-mark electrobun-webkit-app-region-no-drag"
+        {...props}
+        onClick={onClick}
+      >
+        {content}
+      </button>
+    );
+  return (
+    <span className="state-mark" role="img" {...props}>
+      {content}
     </span>
   );
 }

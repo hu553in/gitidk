@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { afterEdit, changeTree, layout } from "../src/ui/state";
+import { afterEdit, changeTree, layout, parentLabels } from "../src/ui/state";
 import type { Selection, Status } from "../src/model";
 
 function snapshot(changes: string, staged: string): Status {
@@ -70,4 +70,24 @@ test("Folding affects only matching repos and sections", () => {
   expect(layout("unstaged", snapshot("", "B")).open).toBeFalse();
   expect(layout("unstaged", snapshot("A", "B"))).toEqual({ open: true, staged: false, changes: true });
   expect(layout("none", snapshot("A", "B")).open).toBeFalse();
+});
+
+test("Only duplicate repository names need a distinguishing parent path", () => {
+  const repos = ["/one/web/app", "/two/web/app", "/mobile/app", "/mobile/unique"];
+  expect(Object.fromEntries(parentLabels(repos))).toEqual({
+    "/one/web/app": "one/web",
+    "/two/web/app": "two/web",
+    "/mobile/app": "mobile",
+  });
+});
+
+test("Parent paths stay distinct when one is the suffix of another", () => {
+  const repos = ["/app", "/work/app", "/me/work/app/", "/Users/me/work/app", "/work/app/app"];
+  expect(Object.fromEntries(parentLabels(repos))).toEqual({
+    "/app": "/",
+    "/work/app": "/work",
+    "/me/work/app/": "/me/work",
+    "/Users/me/work/app": "Users/me/work",
+    "/work/app/app": "app",
+  });
 });

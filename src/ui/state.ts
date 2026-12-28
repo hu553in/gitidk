@@ -70,3 +70,20 @@ export function afterEdit(
 export function canDiscard(f: Change) {
   return !f.conflict && !f.submodule && ["M", "D", "?"].includes(f.code);
 }
+
+export function parentLabels(repos: readonly string[]) {
+  const labels = new Map<string, string>();
+  for (const roots of Map.groupBy(new Set(repos), leaf).values()) {
+    if (roots.length < 2) continue;
+    const parents = roots.map(parent);
+    parents.forEach((path, i) => {
+      const parts = path.split("/");
+      let suffix = parts.pop()!;
+      while (parts.length && parents.some((other, j) => i !== j && other.endsWith("/" + suffix))) {
+        suffix = parts.pop() + "/" + suffix;
+      }
+      labels.set(roots[i], suffix || "/");
+    });
+  }
+  return labels;
+}

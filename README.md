@@ -40,11 +40,13 @@ Hold **⌥** while clicking a group, repository, or section heading to expand or
 
 Press **⌘K** to open the command palette. Use the palette or the **View** menu to group repositories by parent folder, hide clean repositories, or switch between a file list and a folder tree. Each tree starts at the repository root. The tree shows chains of nested folders on one row until the path branches.
 
+When grouping is off, a gray parent path helps distinguish repositories with the same name. GitIDK hides it when the sidebar is narrow. Hover over a repository name to see its full path.
+
 Press **⌘R** to reload the local Git status of all repositories and refresh the open diff. For one repository, choose **… → Reload Git status**. Both commands work offline.
 
 ## Review and stage changes
 
-Click a file to open its diff. Use the chevrons in the header to expand or collapse unchanged lines. The green plus marks staged changes, the amber dot marks unstaged changes, and the red warning marks a conflict.
+Click a file to open its diff. Use the chevrons in the header to expand or collapse unchanged lines. The green plus marks staged changes, the amber dot marks unstaged changes, and the red warning marks a conflict. When a file has both staged and unstaged changes, click that status in the diff header to switch between them.
 
 - In the sidebar, **+** stages changes and **−** unstages them. Each button acts on its file, folder, or section. Folder actions include collapsed subfolders in the same section.
 - In the diff gutter, **+** and **−** act on a single block.
@@ -69,7 +71,7 @@ GitIDK checks the file and index again after you confirm. Another process can st
 
 ## Commit and push
 
-**Commit** includes only staged changes. Press **Enter** to insert a new line in the commit message. GitIDK clears any remaining drafts when you close the app.
+**Commit** includes only staged changes. In the message field, press **Enter** for a new line or **⌘Enter** to commit without pushing. GitIDK clears any remaining drafts when you close the app.
 
 **Commit + push** and **Push** require an upstream branch with the same name as the local branch. Use the terminal for the first push or a custom destination. GitIDK does not automatically push tags or submodules.
 

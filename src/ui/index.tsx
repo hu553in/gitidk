@@ -1,7 +1,15 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider, useIsMutating, useMutation, useQueries, useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { Resizable, ResizablePanel, ResizableHandle } from "@ui-sdk/react/resizable";
 import { Toolbar, ToolbarButton } from "@ui-sdk/react/toolbar";
 import { Menu } from "@ui-sdk/react/menu";
@@ -13,7 +21,7 @@ import type { Command, Selection, Workspace, Update, Target } from "../model";
 import { api, client, send, refresh, signals, statusQuery, message } from "./api";
 import { Repository, Chevron } from "./Sidebar";
 import { ActionsMenu, More } from "./ActionsMenu";
-import { afterEdit, dirty, fileOf, folded, layout, leaf, parent, type Layout } from "./state";
+import { afterEdit, dirty, fileOf, folded, layout, leaf, parent, parentLabels, type Layout } from "./state";
 import { Problem, Tool, Icon } from "./controls";
 import { Palette, folds } from "./Palette";
 import { DiffPane } from "./Diff";
@@ -116,6 +124,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
   const [notice, setNotice] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const added = useRef(new Set<string>());
+  const restoreStatusFocus = useRef(false);
   const config = useMutation({
     scope: { id: "settings" },
     mutationFn: (change: Update) => api.update(change),
@@ -151,6 +160,10 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
     ({ root, status }) => !view.hide_clean_repos || errors[root] || !status || dirty(status) || drafts[root],
   );
   const folders = Map.groupBy(visible, ({ root }) => (view.group_by_parent ? parent(root) : ""));
+  const repoLabels = useMemo(
+    () => (view.group_by_parent ? undefined : parentLabels(repos)),
+    [repos, view.group_by_parent],
+  );
   const loading = entries.some((e) => e.isPending);
   const failed = entries.some((e) => e.error);
   const newlyHidden = entries.some(
@@ -161,10 +174,25 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
   const file = selected && selectedStatus && fileOf(selectedStatus, selected);
   const target: Target | undefined =
     selected && file ? { root: selected.root, side: selected.side, file } : undefined;
+  function switchSide(next: Selection, keyboard: boolean) {
+    const { root, side } = next;
+    const group = parent(root);
+    if (view.group_by_parent && groups[group]) setGroups((g) => ({ ...g, [group]: false }));
+    setPanels((p) => ({ ...p, [root]: { ...(p[root] ?? folded), open: true, [side]: true } }));
+    restoreStatusFocus.current = keyboard;
+    select(next);
+  }
   const editing = useIsMutating({ mutationKey: ["edit", selected?.root] }) > 0;
   useEffect(() => {
     if (selectedStatus && !file && !editing) select((current) => (current === selected ? null : current));
   }, [selected, selectedStatus, file, editing]);
+  useLayoutEffect(() => {
+    if (!restoreStatusFocus.current) return;
+    restoreStatusFocus.current = false;
+    document
+      .querySelector<HTMLButtonElement>(".file-header button.state-mark")
+      ?.focus({ preventScroll: true });
+  }, [selected]);
 
   const callbacks: Callbacks = {
     notify: (root, text) => {
@@ -315,6 +343,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                           <Repository
                             key={root}
                             root={root}
+                            parentLabel={repoLabels?.get(root)}
                             status={status}
                             error={error?.message || errors[root]}
                             dismiss={!error ? () => callbacks.notify(root) : undefined}
@@ -363,6 +392,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
               status={selectedStatus}
               collapsed={view.collapse_unchanged}
               toggle={() => update({ toggle: "collapse_unchanged" })}
+              switchSide={switchSide}
               close={() => {
                 sidebarFocusTarget(target.root)?.focus({ preventScroll: true });
                 select(null);
