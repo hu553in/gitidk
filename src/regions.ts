@@ -1,4 +1,4 @@
-import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
+import { type FileDiffMetadata, parsePatchFiles, processFile, trimPatchContext } from "@pierre/diffs";
 import type { Region } from "./model";
 
 export type RegionMatch = {
@@ -11,16 +11,30 @@ function sideStartBoundary(start: number, count: number): number {
   return start - (count === 0 ? 0 : 1);
 }
 
-export function parseSingleFileDiff(raw: string): FileDiffMetadata | undefined {
+export function parseSingleFileDiff(raw: string, collapsed = false): FileDiffMetadata | undefined {
   if (raw.length === 0) return undefined;
-  const parsed = parsePatchFiles(raw, {
-    disableLineMatching: true,
-    throwOnError: true,
-  });
+  const options = { disableLineMatching: true, throwOnError: true };
+  const parsed = parsePatchFiles(raw, options);
   if (parsed.length !== 1) return undefined;
   const files = parsed[0]?.files;
   if (files?.length !== 1) return undefined;
-  return files[0];
+  const file = files[0];
+  if (!collapsed || file.hunks.length !== 1) return file;
+  const hunk = file.hunks[0];
+  if (hunk.deletionStart !== 1 || hunk.additionStart !== 1) return file;
+  const context = 3;
+  const tail = hunk.hunkContent.at(-1);
+  const hideEofMarker = tail?.type === "context" && tail.lines > context && hunk.noEOFCRAdditions;
+  const body = hideEofMarker ? raw.slice(0, raw.lastIndexOf("\n\\") + 1) : raw;
+  const trimmed = trimPatchContext(body, context);
+  if (trimmed === raw) return file;
+  const sharedFinalCR = hideEofMarker && body.endsWith("\r\n");
+  const contents = (lines: string[]) => lines.join("") + (sharedFinalCR || lines.at(-1) === "" ? "\r" : "");
+  return processFile(trimmed, {
+    ...options,
+    oldFile: { name: file.prevName ?? file.name, contents: contents(file.deletionLines) },
+    newFile: { name: file.name, contents: contents(file.additionLines) },
+  });
 }
 
 export function locateRegions(file: FileDiffMetadata): RegionMatch[] {
@@ -58,15 +72,4 @@ export function isFullChangeDiff(file: FileDiffMetadata): boolean {
   if (sideStartBoundary(hunk.deletionStart, hunk.deletionCount) !== 0) return false;
   if (sideStartBoundary(hunk.additionStart, hunk.additionCount) !== 0) return false;
   return hunk.hunkContent.some((content) => content.type === "change");
-}
-
-export function regions(raw: string): Region[] {
-  if (raw.length === 0) return [];
-  try {
-    const file = parseSingleFileDiff(raw);
-    if (!file) return [];
-    return locateRegions(file).map((match) => match.region);
-  } catch {
-    return [];
-  }
 }

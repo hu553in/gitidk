@@ -2,9 +2,8 @@ import { afterEach, beforeEach, test, expect, setDefaultTimeout } from "bun:test
 import { chmod, mkdtemp, realpath, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { trimPatchContext } from "@pierre/diffs";
 import { branches, commitHash, edit, git, patch, push, status } from "../src/git";
-import { regions } from "../src/regions";
+import { locateRegions, parseSingleFileDiff } from "../src/regions";
 import { rev } from "../src/ui/state";
 import type { Side, Status } from "../src/model";
 
@@ -22,6 +21,7 @@ const env = {
 };
 const original = new Map(Object.keys(env).map((key) => [key, process.env[key]]));
 const command = (...args: string[]) => git(root, args);
+const regions = (raw: string) => locateRegions(parseSingleFileDiff(raw, true)!).map(({ region }) => region);
 const write = (name: string, text: string) => Bun.write(join(root, name), text);
 const move = (s: Status, side: Side, files = s[side]) =>
   edit({ kind: "files", root, side, revision: s, files });
@@ -101,7 +101,7 @@ test("Editing a middle block with offsets preserves CRLF, EOF and unrelated work
     const target = { root, side, file: revision[side][0] };
     const p = await patch(target);
     expect(p.partial).toBeTrue();
-    const blocks = regions(trimPatchContext(p.raw, 3));
+    const blocks = regions(p.raw);
     expect(blocks).toHaveLength(3);
     return { kind: "region" as const, revision, target, region: blocks[1], raw: p.raw };
   }

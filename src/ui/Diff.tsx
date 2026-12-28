@@ -1,12 +1,7 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
-import {
-  canUseWASM,
-  DEFAULT_VIRTUAL_FILE_METRICS,
-  trimPatchContext,
-  type DiffLineAnnotation,
-} from "@pierre/diffs";
-import { FileDiff, Virtualizer } from "@pierre/diffs/react";
+import { canUseWASM, DEFAULT_VIRTUAL_FILE_METRICS, type DiffLineAnnotation } from "@pierre/diffs";
+import { FileDiff, Virtualizer, useVirtualizer, type FileDiffProps } from "@pierre/diffs/react";
 import {
   Add01Icon,
   MinusSignIcon,
@@ -92,10 +87,26 @@ const options = {
   disableFileHeader: true,
   overflow: "scroll",
   hunkSeparators: "line-info",
+  collapsedContextThreshold: 0,
   lineDiffType: "word-alt",
   tokenizeMaxLength: 400_000,
   tokenizeMaxLineLength: 5000,
 } as const;
+
+function DiffView({
+  position,
+  ...props
+}: FileDiffProps<Region, undefined> & { position: RefObject<number> }) {
+  const virtualizer = useVirtualizer();
+  useLayoutEffect(() => {
+    const root = virtualizer?.getRoot();
+    if (root instanceof HTMLElement) root.scrollTop = position.current;
+    return () => {
+      position.current = virtualizer?.getScrollTop() ?? 0;
+    };
+  }, [virtualizer, position]);
+  return <FileDiff {...props} />;
+}
 
 export function DiffPane({ target, status, collapsed, toggle, close, callbacks }: Props) {
   const { root, side, file } = target;
@@ -107,6 +118,7 @@ export function DiffPane({ target, status, collapsed, toggle, close, callbacks }
     gcTime: 0,
   });
   const data = patch.isError ? undefined : patch.data;
+  const position = useRef(0);
   const returnToCode = useRef(false);
   useLayoutEffect(() => {
     if (!returnToCode.current || actions.busy || patch.isPending) return;
@@ -118,8 +130,7 @@ export function DiffPane({ target, status, collapsed, toggle, close, callbacks }
   const parsed = useMemo(() => {
     if (!data?.raw) return;
     try {
-      const raw = collapsed ? trimPatchContext(data.raw, 3) : data.raw;
-      const diff = parseSingleFileDiff(raw);
+      const diff = parseSingleFileDiff(data.raw, collapsed);
       if (!diff?.hunks.length) return;
       const annotations: DiffLineAnnotation<Region>[] = (data.partial ? locateRegions(diff) : []).map(
         ({ region: metadata }) => ({
@@ -128,7 +139,10 @@ export function DiffPane({ target, status, collapsed, toggle, close, callbacks }
           metadata,
         }),
       );
-      return { diff, annotations };
+      const layout = diff.isPartial
+        ? undefined
+        : diff.hunks.map((h) => h.hunkSpecs).join("") + diff.additionLines.length;
+      return { diff, annotations, layout };
     } catch (e) {
       return { error: message(e) };
     }
@@ -179,7 +193,9 @@ export function DiffPane({ target, status, collapsed, toggle, close, callbacks }
         </div>
       ) : (
         <Virtualizer className="diff-scroll">
-          <FileDiff<Region>
+          <DiffView
+            key={parsed.layout}
+            position={position}
             fileDiff={detail}
             metrics={metrics}
             options={options}
