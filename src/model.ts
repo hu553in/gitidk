@@ -17,7 +17,7 @@ export type Status = Revision & {
 };
 export type Selection = { root: string; side: Side; path: string };
 export type Target = { root: string; side: Side; file: Change };
-export type Patch = { raw: string; note?: string; partial: boolean };
+export type Patch = { raw: string; note?: string; partial: boolean; compact?: boolean };
 export type Region = {
   oldStart: number;
   newStart: number;

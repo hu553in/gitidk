@@ -50,8 +50,13 @@ async function readPatch({ root, file, side }: Target) {
   const raw = bytes.toString();
   if (!raw) return notice(untracked ? "Empty file." : "No textual differences.");
   if (bytes.includes(0) || /^Binary files .* differ$/m.test(raw)) return notice("Binary file.");
-  if (!bytes.equals(Buffer.from(raw))) return notice("Non-UTF-8 data. Partial staging is disabled.", raw);
-  if (!full) return notice("Full diff exceeds 5 MiB. Showing compact context.", raw);
+  const utf8 = bytes.equals(Buffer.from(raw));
+  if (!utf8 || !full) {
+    const note = utf8
+      ? "Full diff exceeds 5 MiB. Showing compact context."
+      : "Non-UTF-8 data. Partial staging is disabled.";
+    return { ...notice(note, raw), compact: !full };
+  }
   if (file.submodule) return notice("Submodule commit changed.", raw);
   if (/^((new|deleted) file mode|index .*|old mode|new mode) 120000$/m.test(raw))
     return notice("Symbolic link.", raw);
@@ -79,11 +84,7 @@ async function readPatch({ root, file, side }: Target) {
 
 export async function patch(target: Target): Promise<Patch> {
   const result = await readPatch(target);
-  return {
-    raw: result.raw,
-    partial: result.partial,
-    ...("note" in result && result.note ? { note: result.note } : {}),
-  };
+  return "parsed" in result ? { raw: result.raw, partial: result.partial } : result;
 }
 
 export async function editRegion({ target, region, raw }: Extract<Edit, { kind: "region" }>) {

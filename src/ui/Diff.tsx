@@ -171,11 +171,13 @@ export function DiffPane({ target, status, collapsed, toggle, close, callbacks }
                 <b>+{detail.hunks.reduce((sum, h) => sum + h.additionLines, 0)}</b>
                 <i>−{detail.hunks.reduce((sum, h) => sum + h.deletionLines, 0)}</i>
               </span>
-              <Tool
-                icon={collapsed ? UnfoldMoreIcon : UnfoldLessIcon}
-                label={collapsed ? "Expand unchanged lines" : "Collapse unchanged lines"}
-                onClick={toggle}
-              />
+              {!data?.compact && (
+                <Tool
+                  icon={collapsed ? UnfoldMoreIcon : UnfoldLessIcon}
+                  label={collapsed ? "Expand unchanged lines" : "Collapse unchanged lines"}
+                  onClick={toggle}
+                />
+              )}
             </>
           )}
           <FileTools actions={{ ...actions, busy: blocked }} target={target} header />

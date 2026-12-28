@@ -116,6 +116,25 @@ test("Editing a middle block with offsets preserves CRLF, EOF and unrelated work
   expect(await Bun.file(join(root, name)).text()).toBe(update + "!");
 });
 
+test("Only the compact diff fallback marks missing context, even for non-UTF-8 data", async () => {
+  async function change(context: string, line: string) {
+    await write("a", context + "old\n");
+    await command("add", "a");
+    await Bun.write(join(root, "a"), Buffer.from(context + line + "\n", "latin1"));
+    return patch({ root, side: "changes", file: (await status(root)).changes[0] });
+  }
+  const large = "x".repeat(5 * 1024 * 1024) + "\n1\n2\n3\n";
+  const text = await change(large, "new");
+  expect(text.raw).toContain("-old\n+new\n");
+  expect(text.compact).toBeTrue();
+  const invalid = await change(large, "\xff");
+  expect(invalid.note).toContain("Non-UTF-8");
+  expect(invalid.compact).toBeTrue();
+  const full = await change("", "\xff");
+  expect(full.note).toBe(invalid.note);
+  expect(full.compact).toBeFalsy();
+});
+
 async function firstRegion(base: string, update: string) {
   await write("a", base);
   await command("add", "a");
