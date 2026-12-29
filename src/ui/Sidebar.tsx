@@ -20,7 +20,17 @@ import { labels } from "../labels";
 import { More } from "./ActionsMenu";
 import { FileTools, Icon, Tool, FileIcon, Problem, StateMark } from "./controls";
 import { useOperations, useProgress, type Callbacks } from "./operations";
-import { leaf, parent, itemPath, rev, conflicted, type Layout, changeTree, type TreeEntry } from "./state";
+import {
+  leaf,
+  parent,
+  itemPath,
+  singleLineLabel,
+  rev,
+  conflicted,
+  type Layout,
+  changeTree,
+  type TreeEntry,
+} from "./state";
 import { BranchDialog } from "./BranchDialog";
 
 export function Chevron({ open }: { open: boolean }) {
@@ -76,8 +86,8 @@ export function Repository(props: Props) {
           <Chevron open={open} />
           <Icon icon={RepositoryIcon} />
           <span className="repo-ident">
-            <span className="truncate name">{leaf(root)}</span>
-            {parentLabel && <bdi className="repo-path truncate">{parentLabel}</bdi>}
+            <span className="truncate name">{singleLineLabel(leaf(root))}</span>
+            {parentLabel && <bdi className="repo-path truncate">{singleLineLabel(parentLabel)}</bdi>}
           </span>
           {error && (
             <span className="warning" role="img" title="Repository error" aria-label="Repository error">
@@ -95,7 +105,7 @@ export function Repository(props: Props) {
             title={progress ?? `${branchTitle} · Switch or create a branch`}
           >
             <Icon icon={progress ? Loading02Icon : GitBranchIcon} size={14} spin={!!progress} />
-            <span className="truncate">{detached ? shortHead : s.branch}</span>
+            <span className="truncate">{detached ? shortHead : singleLineLabel(s.branch)}</span>
             {s.ahead > 0 && (
               <span>
                 <Icon icon={ArrowUp02Icon} size={12} />
@@ -150,14 +160,11 @@ function Content({
   const hasConflict = conflicted(s);
   const canCommit = !actions.busy && !!draft.trim() && s.staged.length > 0 && !hasConflict;
   const conflictTitle = hasConflict ? "Resolve conflicts before committing" : undefined;
-  const upstream = !detached && s.upstream?.split("/").slice(1).join("/") === s.branch;
-  const pushTitle = detached
+  const pushBlock = detached
     ? "Cannot push from a detached HEAD"
     : !s.upstream
       ? labels.noUpstream
-      : upstream
-        ? "Push to " + s.upstream
-        : labels.upstreamMismatch + ". Push from the terminal.";
+      : undefined;
   const commit = () => actions.commit(draft, false, () => setDraft(""));
   return (
     <>
@@ -199,8 +206,8 @@ function Content({
           <button
             type="button"
             className="secondary"
-            disabled={!canCommit || !upstream}
-            title={conflictTitle ?? (upstream ? `Commit and push to ${s.upstream}` : pushTitle)}
+            disabled={!canCommit || !!pushBlock}
+            title={conflictTitle ?? pushBlock ?? `Commit and push to ${s.upstream}`}
             onClick={() => actions.commit(draft, true, () => setDraft(""))}
           >
             <Icon icon={TickDouble02Icon} />
@@ -209,9 +216,9 @@ function Content({
           <button
             type="button"
             className="secondary"
-            disabled={!upstream || actions.busy || !s.ahead}
+            disabled={!!pushBlock || actions.busy || !s.ahead}
             onClick={actions.push}
-            title={pushTitle}
+            title={pushBlock ?? `Push to ${s.upstream}`}
           >
             <Icon icon={Upload01Icon} />
             Push
@@ -296,7 +303,7 @@ function FileList({
         <summary className="row" title={entry.path}>
           <Icon icon={ArrowRight01Icon} size={14} />
           <Icon icon={Folder01Icon} />
-          <span className="truncate flex-1">{entry.label}</span>
+          <span className="truncate flex-1">{singleLineLabel(entry.label)}</span>
           <span className="inline-tools">
             {moveButton(entry.files, entry.path)}
             <More root={root} path={entry.path} folder />
@@ -350,8 +357,8 @@ function FileRow({
         onClick={() => select({ root, side, path })}
       >
         <FileIcon path={path} />
-        <span className="truncate">{leaf(path)}</span>
-        {directory && <span className="directory truncate">{directory}</span>}
+        <span className="truncate">{singleLineLabel(leaf(path))}</span>
+        {directory && <span className="directory truncate">{singleLineLabel(directory)}</span>}
       </button>
       <div className="inline-tools">
         <FileTools target={{ root, side, file }} actions={actions} />

@@ -17,12 +17,19 @@ export type Status = Revision & {
 };
 export type Selection = { root: string; side: Side; path: string };
 export type Target = { root: string; side: Side; file: Change };
+export type MarkdownImages = {
+  root: string;
+  source: "HEAD" | "index" | "working";
+  path: string;
+  references: string[];
+};
 export type Patch = {
   raw: string;
   note?: string;
   partial: boolean;
   compact?: boolean;
   sourceOnly?: boolean;
+  empty?: "before" | "after";
   images?: { before?: string; after?: string };
 };
 export type Region = {
@@ -105,11 +112,12 @@ export type Bridge = {
       branches: { params: string; response: string[] };
       copyHash: { params: { root: string; short: boolean }; response: void };
       patch: { params: Target; response: Patch };
+      markdownImages: { params: MarkdownImages; response: (string | null)[] };
       edit: { params: Action; response: CommitResult | undefined };
       installedApps: { params: undefined; response: InstalledApp[] };
       open: { params: OpenTarget; response: void };
     };
-    messages: { copy: string; quit: boolean };
+    messages: { copy: string; quit: boolean; openExternal: string };
   };
   webview: {
     requests: Record<never, never>;

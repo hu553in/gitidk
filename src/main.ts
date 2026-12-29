@@ -4,7 +4,9 @@ import pLimit from "p-limit";
 import { homedir } from "node:os";
 import { status, branches, commitHash, patch, edit } from "./git";
 import { discard } from "./discard";
+import { readMarkdownImages } from "./images";
 import { labels } from "./labels";
+import { externalURL } from "./media";
 import { installedApps, open } from "./open";
 import { findRoot, loadWorkspace, saveWorkspace, observe } from "./workspace";
 import { clampSidebar, diffFontSize, windowMinHeight, windowMinWidth } from "./sizing";
@@ -216,6 +218,10 @@ const rpc = BrowserView.defineRPC<Bridge>({
         registered(target.root);
         return patch(target);
       },
+      markdownImages: (request) => {
+        registered(request.root);
+        return readMarkdownImages(request);
+      },
       edit: perform,
       installedApps,
       open: (target) => {
@@ -225,6 +231,10 @@ const rpc = BrowserView.defineRPC<Bridge>({
     },
     messages: {
       copy: Utils.clipboardWriteText,
+      openExternal: (value) => {
+        const url = externalURL(value);
+        if (url) Utils.openExternal(url);
+      },
       quit: () => {
         Utils.quit();
       },

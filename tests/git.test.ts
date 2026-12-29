@@ -3,9 +3,11 @@ import { chmod, mkdtemp, realpath, rm, symlink, unlink } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { branches, commitHash, edit, git, patch, push, status } from "../src/git";
+import { readMarkdownImages } from "../src/images";
+import { externalURL } from "../src/media";
 import { locateRegions, parseSingleFileDiff } from "../src/regions";
 import { rev } from "../src/ui/state";
-import { diffItem, svgImages } from "../src/ui/diffView";
+import { diffItem, markdownDocuments, svgImages } from "../src/ui/diffView";
 import type { Side, Status } from "../src/model";
 
 setDefaultTimeout(30_000);
@@ -87,7 +89,7 @@ test("Unstaging a case-only rename restores the index and keeps the file", async
 });
 
 test("Editing a middle block with offsets preserves CRLF, EOF and unrelated working edits", async () => {
-  const name = "пакет [ab].ts";
+  const name = "пакет\u2028 [ab].ts";
   const base = Array.from({ length: 25 }, (_, i) => "line " + i).join("\r\n");
   await write(name, base);
   await move(await status(root), "changes");
@@ -234,6 +236,146 @@ test("An original at both limits can appear on either side of the diff", async (
   expect(await Bun.file(join(root, path)).bytes()).toEqual(png);
 });
 
+test("Markdown previews follow Git's full diff on each side, including collapsed context", async () => {
+  const path = "Notes.MARKDOWN";
+  const docs = async (side: Side) => {
+    const data = await patch({ root, side, file: (await status(root))[side][0] });
+    return markdownDocuments(path, data, diffItem(data, true)?.fileDiff);
+  };
+  const shared = "unchanged paragraph\n\n".repeat(12);
+  await write(path, "# Original\n" + shared);
+  expect(await docs("changes")).toEqual({ after: "# Original\n" + shared });
+  await command("add", path);
+  await command("commit", "-qm", "base");
+  await write(path, "# Staged\n" + shared);
+  await command("add", path);
+  await command("config", "filter.notes.clean", "sed s/local/filtered/g");
+  await write(".git/info/attributes", "*.MARKDOWN filter=notes\n");
+  await write(path, "# local\n" + shared);
+  expect(await docs("staged")).toEqual({ before: "# Original\n" + shared, after: "# Staged\n" + shared });
+  expect(await docs("changes")).toEqual({ before: "# Staged\n" + shared, after: "# filtered\n" + shared });
+  await unlink(join(root, path));
+  expect(await docs("changes")).toEqual({ before: "# Staged\n" + shared });
+});
+
+test("Markdown limits count lone carriage returns as line endings and file bytes", async () => {
+  const path = "Notes.md";
+  const preview = async (text: string) => {
+    await write(path, text);
+    const data = await patch({ root, side: "changes", file: { path, code: "?" } });
+    return markdownDocuments(path, data, diffItem(data, false)?.fileDiff);
+  };
+  const lines = "one\rtwo\r\n".repeat(2500);
+  expect(await preview(lines)).toEqual({ after: lines });
+  expect(await preview(lines + "extra")).toBeUndefined();
+  const full = "x".repeat(256 * 1024 - 1) + "\r";
+  expect(await preview(full)).toEqual({ after: full });
+  expect(await preview("x" + full)).toBeUndefined();
+});
+
+test("An empty Markdown document is distinct from an absent side", async () => {
+  const path = "Blank.md";
+  const docs = async () => {
+    const data = await patch({ root, side: "changes", file: (await status(root)).changes[0] });
+    return markdownDocuments(path, data, diffItem(data, true)?.fileDiff);
+  };
+  await write(path, "");
+  expect(await docs()).toEqual({ after: "" });
+  await command("add", path);
+  await write(path, "New text");
+  expect(await docs()).toEqual({ before: "", after: "New text" });
+  await unlink(join(root, path));
+  expect(await docs()).toEqual({ before: "" });
+});
+
+test("Only web and email links can open outside the Markdown preview", () => {
+  expect(externalURL("HTTPS://Example.org/a%20b#c")).toBe("https://example.org/a%20b#c");
+  expect(externalURL("http://example.org")).toBe("http://example.org/");
+  expect(externalURL("mailto:dev@example.org?subject=Docs")).toBe("mailto:dev@example.org?subject=Docs");
+  for (const address of [
+    "#part",
+    "a.md",
+    "file:///tmp/a",
+    "javascript:alert(1)",
+    "tel:123",
+    "https://",
+    "https://example.org/a\nb",
+    "mailto:",
+    "mailto://example.org",
+  ])
+    expect(externalURL(address)).toBeUndefined();
+});
+
+test("Markdown images follow each document's path and revision, including unchanged assets", async () => {
+  const references = ["../art/a%20b.png?v=2#logo", "missing.png", "../../link.svg", "../../shared.svg"];
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>');
+  const staged = await new Bun.Image(png).rotate(90).png().bytes();
+  const edited = await new Bun.Image(png).flip().png().bytes();
+  await write("shared.svg", svg);
+  await symlink("shared.svg", join(root, "link.svg"));
+  await write("old/art/a b.png", png);
+  await command("add", ".");
+  await command("commit", "-qm", "base");
+  await write("new/art/a b.png", staged);
+  await command("add", ".");
+  await write("new/art/a b.png", edited);
+  for (const [source, path, data] of [
+    ["HEAD", "old/docs/readme.md", png],
+    ["index", "new/docs/readme.md", staged],
+    ["working", "new/docs/readme.md", edited],
+  ] as const) {
+    expect(await readMarkdownImages({ root, source, path, references })).toEqual([
+      imageURL(data),
+      null,
+      null,
+      imageURL(svg, "svg+xml"),
+    ]);
+  }
+});
+
+test("A blocked or oversized Markdown image leaves the other images available", async () => {
+  await write("art/logo.png", png);
+  await write("../outside.png", png);
+  await write("photo.heic", png);
+  const corrupt = Buffer.alloc(3 * 1024 * 1024);
+  await write("invalid.svg", corrupt);
+  await write("invalid-utf8.svg", Buffer.from([0xff]));
+  await write("corrupt.png", corrupt);
+  await write("oversized.jpg", await new Bun.Image(png).resize(3001, 3000).jpeg().bytes());
+  await write(".git/private.png", png);
+  await symlink("art", join(root, "dir"));
+  await symlink("art/logo.png", join(root, "link.png"));
+  const big = Buffer.alloc(3 * 1024 * 1024 + 1);
+  big.set(png);
+  await write("big.png", big);
+  const blocked = [
+    "../%2e%2e/outside.png",
+    "/../art/logo.png",
+    "%2F../art/logo.png",
+    "../.git/private.png",
+    "../dir/logo.png",
+    "../link.png",
+    "../bad%2.png",
+    "../photo.heic",
+    "../invalid.svg",
+    "../invalid-utf8.svg",
+    "../corrupt.png",
+    "../oversized.jpg",
+    "../big.png",
+  ];
+  const references = [...blocked, "../art/logo.png"];
+  const urls = await readMarkdownImages({ root, source: "working", path: "docs/a.md", references });
+  expect(urls).toEqual([...blocked.map(() => null), imageURL(png)]);
+});
+
+test("A Markdown page caps the combined area of small but high-resolution images", async () => {
+  const photo = await new Bun.Image(png).resize(3000, 3000).jpeg().bytes();
+  const references = ["one.jpg", "two.jpg", "three.jpg"];
+  for (const name of references) await write(name, photo);
+  const urls = await readMarkdownImages({ root, source: "working", path: "README.md", references });
+  expect(urls.map(Boolean)).toEqual([true, true, false]);
+});
+
 test("Oversized images leave only whole-file actions in both diffs", async () => {
   const path = "large.jpg";
   const preview = (side: Side) => status(root).then((s) => patch({ root, side, file: s[side][0] }));
@@ -278,8 +420,9 @@ test("SVG previews use the full staged and working sides, even with collapsed co
   await write(path, svg("#fff"));
   expect(await preview("staged")).toEqual([svg("red"), svg("currentColor"), 1]);
   expect(await preview("changes")).toEqual([svg("currentColor"), svg("#fff"), 1]);
-  await write(path, svg("blue") + "\r");
-  expect(await preview("changes")).toEqual([svg("currentColor"), svg("blue"), 0]);
+  const withCR = svg("blue") + "\r";
+  await write(path, withCR);
+  expect(await preview("changes")).toEqual([svg("currentColor"), withCR, 0]);
   await unlink(join(root, path));
   expect(await preview("changes")).toEqual([svg("currentColor"), undefined, 0]);
 });
@@ -341,6 +484,13 @@ async function firstRegion(base: string, update: string) {
   expect(partial).toBeTrue();
   return { kind: "region" as const, target, revision, raw, region: regions(raw)[0] };
 }
+
+test("Folding and staging keep Git headers embedded in text", async () => {
+  const base = "paragraph\n".repeat(12);
+  const update = "example\rBinary files a/x and b/x differ\rnew file mode 120000\u2028@@ -1 +1 @@\n" + base;
+  await edit(await firstRegion(base, update));
+  expect(await command("show", ":a")).toBe(update);
+});
 
 test("Blank context stays editable with diff.suppressBlankEmpty", async () => {
   await command("config", "diff.suppressBlankEmpty", "true");

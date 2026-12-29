@@ -2,6 +2,14 @@ import { treeFromPaths, type TreeItemData } from "@ui-sdk/core/tree";
 import type { Selection, Status, Change, Fold } from "../model";
 
 export const itemPath = (path: string) => path.replace(/\/$/, "");
+export const singleLineLabel = (text: string) =>
+  text
+    .replace(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/g, "↵")
+    .replaceAll("\t", "⇥")
+    .replace(
+      /\p{Bidi_Control}/gu,
+      (ch) => `⟨U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`,
+    );
 export const leaf = (path: string) => {
   const name = itemPath(path);
   return name.slice(name.lastIndexOf("/") + 1);

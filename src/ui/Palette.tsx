@@ -16,6 +16,7 @@ import {
   Cancel01Icon,
   Search01Icon,
   Image01Icon,
+  Book01Icon,
   SourceCodeIcon,
   ZoomInIcon,
   ZoomOutIcon,
@@ -31,8 +32,11 @@ export const folds: { value: Fold; short: string; label: string; icon: Glyph }[]
   { value: "none", short: "None", label: labels.collapseAll, icon: ArrowShrink01Icon },
 ];
 
-export type ViewerMode = "diff" | "svg-source" | "svg-preview";
-export type PaletteCommand = Command | "svg";
+export type ViewerMode = {
+  zoom: boolean;
+  preview?: { kind: "SVG" | "Markdown"; source: boolean };
+};
+export type PaletteCommand = Command | "preview";
 const shortcuts: Partial<Record<PaletteCommand, string>> = {
   add: "⌘O",
   refresh: "⌘R",
@@ -90,19 +94,21 @@ export function Palette({
       keywords: ["split", "side by side", "unified", "рядом"],
     },
   ];
-  if (viewerMode) {
+  if (viewerMode?.zoom) {
     items.push(
       { value: "zoomIn", label: labels.zoomIn, icon: ZoomInIcon, keywords: ["larger", "font"] },
       { value: "zoomOut", label: labels.zoomOut, icon: ZoomOutIcon, keywords: ["smaller", "font"] },
       { value: "resetZoom", label: labels.resetZoom, icon: RefreshCcwIcon, keywords: ["fit", "font"] },
     );
-    if (viewerMode !== "diff")
-      items.push({
-        value: "svg",
-        label: viewerMode === "svg-source" ? "Preview SVG" : "Show SVG source",
-        icon: viewerMode === "svg-source" ? Image01Icon : SourceCodeIcon,
-        keywords: ["svg", "image", "preview", "source"],
-      });
+  }
+  if (viewerMode?.preview) {
+    const { kind, source } = viewerMode.preview;
+    items.unshift({
+      value: "preview",
+      label: source ? `Preview ${kind}` : `Show ${kind} source`,
+      icon: !source ? SourceCodeIcon : kind === "SVG" ? Image01Icon : Book01Icon,
+      keywords: [kind === "SVG" ? "image" : "md", "preview", "source"],
+    });
   }
   items.push({ value: "quit", label: labels.quit, icon: Cancel01Icon, keywords: ["выход"] });
   return (

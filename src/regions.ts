@@ -28,12 +28,10 @@ export function parseSingleFileDiff(raw: string, collapsed = false): FileDiffMet
   const body = hideEofMarker ? raw.slice(0, raw.lastIndexOf("\n\\") + 1) : raw;
   const trimmed = trimPatchContext(body, context);
   if (trimmed === raw) return file;
-  const sharedFinalCR = hideEofMarker && body.endsWith("\r\n");
-  const contents = (lines: string[]) => lines.join("") + (sharedFinalCR || lines.at(-1) === "" ? "\r" : "");
   return processFile(trimmed, {
     ...options,
-    oldFile: { name: file.prevName ?? file.name, contents: contents(file.deletionLines) },
-    newFile: { name: file.name, contents: contents(file.additionLines) },
+    oldFile: { name: file.prevName ?? file.name, contents: file.deletionLines.join("") },
+    newFile: { name: file.name, contents: file.additionLines.join("") },
   });
 }
 

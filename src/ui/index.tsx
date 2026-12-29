@@ -32,7 +32,18 @@ import type { Selection, Workspace, Update, Target } from "../model";
 import { api, client, send, refresh, signals, statusQuery, message } from "./api";
 import { Repository, Chevron } from "./Sidebar";
 import { ActionsMenu, menuController, More } from "./ActionsMenu";
-import { afterEdit, dirty, fileOf, folded, layout, leaf, parent, parentLabels, type Layout } from "./state";
+import {
+  afterEdit,
+  dirty,
+  fileOf,
+  folded,
+  layout,
+  leaf,
+  parent,
+  parentLabels,
+  singleLineLabel,
+  type Layout,
+} from "./state";
 import { Problem, Tool, Icon } from "./controls";
 import { Palette, folds, type PaletteCommand, type ViewerMode } from "./Palette";
 import { DiffPane, type Viewer } from "./Diff";
@@ -142,8 +153,8 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
   const [viewerMode, setViewerMode] = useState<ViewerMode>();
   const setViewer = useCallback((next?: Viewer) => {
     viewer.current = next;
-    if (next?.svg) setViewerMode(next.svg.source ? "svg-source" : "svg-preview");
-    else setViewerMode(next && "diff");
+    // Keep callbacks that capture the patch out of the palette's previous render.
+    setViewerMode(next && { zoom: !!next.zoom, preview: next.preview });
   }, []);
   const [notice, setNotice] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -242,13 +253,13 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
 
   function run(cmd: PaletteCommand, fromPalette = false) {
     switch (cmd) {
-      case "svg":
-        viewer.current?.svg?.toggle();
+      case "preview":
+        viewer.current?.toggle?.();
         return;
       case "zoomIn":
       case "zoomOut":
       case "resetZoom":
-        if (fromPalette || !zoomBlocked()) viewer.current?.zoom(cmd);
+        if (fromPalette || !zoomBlocked()) viewer.current?.zoom?.(cmd);
         return;
       case "add":
         update({ add: true });
@@ -374,7 +385,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                         >
                           <Chevron open={!groups[folder]} />
                           <Icon icon={Folder01Icon} />
-                          <span className="truncate">{leaf(folder) || folder}</span>
+                          <span className="truncate">{singleLineLabel(leaf(folder) || folder)}</span>
                           <span className="group-count">{rows.length}</span>
                         </button>
                         <More group={folder} />
@@ -548,7 +559,7 @@ if (import.meta.env.MODE !== "development") {
     const target = event.composedPath()[0];
     if (target instanceof HTMLElement) {
       if (target.isContentEditable || target.closest("input, textarea")) return;
-      if (target.closest("[data-line], .problem pre") && window.getSelection()?.toString()) return;
+      if (target.closest("[data-line], .problem pre, .markdown") && window.getSelection()?.toString()) return;
     }
     event.preventDefault();
   });

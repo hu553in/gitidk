@@ -7,7 +7,7 @@ import type { Status } from "../model";
 import { api } from "./api";
 import { Icon, Problem } from "./controls";
 import { useOperations, type Callbacks } from "./operations";
-import { leaf, rev } from "./state";
+import { leaf, rev, singleLineLabel } from "./state";
 
 type Props = { root: string; status: Status; callbacks: Callbacks; close: () => void };
 
@@ -62,7 +62,7 @@ export function BranchDialog({ root, status, callbacks, close }: Props) {
               >
                 <Icon icon={branch === status.branch ? Tick02Icon : GitBranchIcon} />
                 <span className="truncate" title={branch}>
-                  {branch}
+                  {singleLineLabel(branch)}
                 </span>
               </CommandItem>
             ))}
@@ -74,7 +74,7 @@ export function BranchDialog({ root, status, callbacks, close }: Props) {
                 onSelect={() => switchTo(name, true)}
               >
                 <Icon icon={GitBranchPlusIcon} />
-                <span className="truncate">Create and switch to “{name}”</span>
+                <span className="truncate">Create and switch to “{singleLineLabel(name)}”</span>
               </CommandItem>
             )}
           </CommandList>

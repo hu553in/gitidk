@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { flushSync } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useShortcut } from "@ui-sdk/react/shortcuts";
 import { canUseWASM, DEFAULT_CODE_VIEW_FILE_METRICS } from "@pierre/diffs";
@@ -13,16 +14,26 @@ import {
 import type { Target, Status, Region, Selection, Patch, Zoom } from "../model";
 import { defaultFontSize } from "../sizing";
 import { menuController } from "./ActionsMenu";
-import { diffItem, fontZoomGesture, svgImages, zoomBlocked, zoomShortcut } from "./diffView";
+import {
+  diffItem,
+  fontZoomGesture,
+  markdownDocuments,
+  svgImages,
+  zoomBlocked,
+  zoomShortcut,
+} from "./diffView";
 import { Images, ZoomPill, type ImageZoom } from "./Images";
+import { Markdown } from "./Markdown";
+import type { ViewerMode } from "./Palette";
 import { api, message } from "./api";
 import { sidebarFocusTarget, useOperations, type Callbacks } from "./operations";
 import { FileIcon, FileTools, Tool, Problem, StateMark, type FileState } from "./controls";
-import { fileOf, leaf, parent, rev } from "./state";
+import { fileOf, leaf, parent, singleLineLabel, rev } from "./state";
 
 export type Viewer = {
-  zoom: (action: Zoom) => void;
-  svg?: { source: boolean; toggle: () => void };
+  zoom?: (action: Zoom) => void;
+  preview?: ViewerMode["preview"];
+  toggle?: () => void;
 };
 type Props = {
   fontSize: number;
@@ -132,10 +143,6 @@ export function DiffPane({
   const { root, side, file } = target;
   const lineHeight = Math.max(19, Math.round((fontSize * 21) / defaultFontSize));
   const itemMetrics = useMemo(() => ({ lineHeight }), [lineHeight]);
-  const style = {
-    "--diffs-font-size": `${fontSize}px`,
-    "--diffs-line-height": `${lineHeight}px`,
-  } as CSSProperties;
   const actions = useOperations(root, status, callbacks);
   const stage = side === "changes";
   const patch = useQuery({
@@ -167,7 +174,7 @@ export function DiffPane({
   }, [data, collapsed]);
   const items = parsed?.items;
   const detail = items?.[0]?.fileDiff;
-  const [source, setSource] = useState(false);
+  const [showSource, setSource] = useState<boolean>();
   const [pulse, setPulse] = useState(0);
   const imageZoom = useRef<ImageZoom>(null);
   const viewer = useRef<HTMLDivElement>(null);
@@ -176,34 +183,45 @@ export function DiffPane({
     () => (data && detail && !failed ? svgImages(file.path, data, detail) : undefined),
     [data, detail, failed, file.path],
   );
-  const images = !failed && (data?.images ?? (!source && svg));
-  const ready = !!detail && !images;
-  const media = !!images;
-  const canToggle = !!svg;
+  const documents = useMemo(
+    () => data && canUseWASM() && markdownDocuments(file.path, data, detail),
+    [data, detail, file.path],
+  );
+  const source = showSource ?? !svg;
+  const preview = svg ? "SVG" : !failed && documents ? "Markdown" : undefined;
+  if (data && !preview && showSource === false) setSource(undefined);
+  const activePreview = source ? undefined : preview;
+  const markdown = activePreview === "Markdown" && documents;
+  const images = activePreview === "SVG" ? svg : !failed && data?.images;
+  const showingDiff = !!detail && !images && !markdown;
+  const zoomTarget = images ? "image" : showingDiff || markdown ? "text" : undefined;
+  const displaySize = markdown ? fontSize + 2 : fontSize;
+  const style = {
+    "--diffs-font-size": `${displaySize}px`,
+    "--diffs-line-height": `${lineHeight}px`,
+  } as CSSProperties;
   const zoom = useMemo(() => {
     const font = fontZoomGesture();
     return (input: Zoom | WheelEvent) => {
-      if (media) return imageZoom.current?.(input);
-      if (!ready) return;
+      if (zoomTarget === "image") return imageZoom.current?.(input);
       const action = font(input);
       if (!action) return;
       zoomFont(action);
       setPulse((n) => n + 1);
     };
-  }, [media, ready, zoomFont]);
+  }, [zoomTarget, zoomFont]);
 
   useLayoutEffect(() => {
-    if (!media && !ready) return;
+    setPulse(0);
+    if (!zoomTarget && !preview) return;
     const pane = viewer.current!;
     setViewer({
-      zoom,
-      svg: canToggle
-        ? {
-            source,
-            toggle: () => {
-              setSource((value) => !value);
-              setPulse(0);
-            },
+      zoom: zoomTarget ? zoom : undefined,
+      preview: preview && { kind: preview, source },
+      toggle: preview
+        ? () => {
+            setSource(!source);
+            requestAnimationFrame(() => container.current?.focus({ preventScroll: true }));
           }
         : undefined,
     });
@@ -225,30 +243,36 @@ export function DiffPane({
         zoomBlocked(event)
       )
         return;
-      if (!media) event.preventDefault();
+      if (zoomTarget === "text") event.preventDefault();
       zoom(event);
     }
-    window.addEventListener("keydown", key);
-    pane.addEventListener("wheel", wheel, { passive: false, capture: true });
+    if (zoomTarget) {
+      window.addEventListener("keydown", key);
+      pane.addEventListener("wheel", wheel, { passive: false, capture: true });
+    }
     return () => {
       setViewer(undefined);
       window.removeEventListener("keydown", key);
       pane.removeEventListener("wheel", wheel, true);
     };
-  }, [media, ready, canToggle, source, setViewer, zoom]);
+  }, [zoomTarget, preview, source, setViewer, zoom]);
   useLayoutEffect(() => {
     const pane = container.current;
-    if (!ready || !pane) return;
+    if (!showingDiff || !pane) return;
     pane.tabIndex = 0;
     pane.role = "region";
     pane.ariaLabel = "File diff";
     if (position.current)
       codeView.current?.scrollTo({ type: "position", position: position.current, behavior: "instant" });
-  }, [ready]);
+  }, [showingDiff]);
   useShortcut(
-    ready ? "mod+f" : null,
+    detail && zoomTarget === "text" ? "mod+f" : null,
     () => {
       menuController.close();
+      if (markdown) {
+        flushSync(() => setSource(true));
+        container.current?.focus({ preventScroll: true });
+      }
       codeView.current?.openSearch({ mode: "find" });
     },
     { allowInInput: false },
@@ -266,10 +290,10 @@ export function DiffPane({
       <header className="file-header electrobun-webkit-app-region-drag">
         <FileIcon path={file.path} />
         <strong className="truncate" title={file.path}>
-          {leaf(file.path)}
+          {singleLineLabel(leaf(file.path))}
         </strong>
         <span className="crumb truncate" title={root}>
-          {[leaf(root), parent(file.path)].filter(Boolean).join(" / ")}
+          {singleLineLabel([leaf(root), parent(file.path)].filter(Boolean).join(" / "))}
         </span>
         <StateMark
           state={state}
@@ -284,7 +308,7 @@ export function DiffPane({
           onClick={close}
         />
         <div className="header-tools electrobun-webkit-app-region-no-drag">
-          {ready && (
+          {showingDiff && (
             <>
               <span className="stats">
                 <b>+{detail.hunks.reduce((sum, h) => sum + h.additionLines, 0)}</b>
@@ -302,15 +326,26 @@ export function DiffPane({
           <FileTools actions={{ ...actions, busy: blocked }} target={target} header />
         </div>
       </header>
-      {(detail || data?.images) && data?.note && <p className="hint">{data.note}</p>}
-      {failed && detail && (
+      {!markdown && (detail || data?.images) && data?.note && <p className="hint">{data.note}</p>}
+      {failed && !data?.images && (
         <p className="hint" role="status">
-          Could not preview SVG. Showing source.
+          Could not preview {documents ? "Markdown" : "SVG"}. Showing source.
         </p>
       )}
       <div className="viewer" ref={viewer}>
         {patch.error ? (
           <Problem text={patch.error.message} />
+        ) : markdown && data ? (
+          <div
+            ref={container}
+            className="diff-scroll markdown"
+            style={style}
+            tabIndex={0}
+            role="region"
+            aria-label="Markdown preview"
+          >
+            <Markdown versions={markdown} target={target} onError={() => setFailedPreview(data.version)} />
+          </div>
         ) : parsed?.error ? (
           <Problem text={parsed.error} />
         ) : data?.images && failed ? (
@@ -325,7 +360,7 @@ export function DiffPane({
             onError={() => setFailedPreview(data.version)}
           />
         ) : !items ? (
-          <div className="diff-note">
+          <div className="diff-note" tabIndex={-1} ref={container}>
             {patch.isPending ? "Loading diff…" : data?.note || "No textual differences."}
           </div>
         ) : (
@@ -366,8 +401,13 @@ export function DiffPane({
             )}
           />
         )}
-        {ready && (
-          <ZoomPill pulse={pulse} value={fontSize + " px"} reset="Reset" onReset={() => zoom("resetZoom")} />
+        {zoomTarget === "text" && pulse > 0 && (
+          <ZoomPill
+            pulse={pulse}
+            value={displaySize + " px"}
+            reset="Reset"
+            onReset={() => zoom("resetZoom")}
+          />
         )}
       </div>
     </>

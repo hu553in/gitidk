@@ -15,7 +15,7 @@ bun install --frozen-lockfile
 bun run dev
 ```
 
-Bun applies a small patch to Pierre Diffs 1.7.3 so Find can scroll to a match after expanding folded lines. When upgrading Pierre, check that the first search jumps directly to a hidden match.
+Bun patches Pierre Diffs 1.7.3. When upgrading Pierre, check that Find jumps directly to a hidden match and that folding preserves literal hunk headers inside a line. Git adds a single LF before its “No newline” marker. The parser must preserve any preceding CR as file content.
 
 Run `bun run verify` to prepare the SDK, compile the macOS window helper, check formatting, lint the code, check types, and run tests in temporary repositories.
 
@@ -72,6 +72,20 @@ When both images are present, the old one appears on the left and the new one on
 Move the pointer near the bottom of the viewer to compare both scales, even at **Fit**. Narrow views hide the pixel dimensions. Click **Fit** on either image to reset just that side.
 
 Added and deleted files show one image. Hover near the bottom to see its scale when zoomed in. Zoom resets when the image changes, you open another file, or you switch between staged and unstaged changes.
+
+### Markdown previews
+
+Open a `.md` or `.markdown` diff and choose **Preview Markdown** in **⌘K**. Added and deleted files show one document. Modified files show both versions side by side with shared vertical scrolling, even in unified mode. Staged changes compare HEAD with the index. Unstaged changes compare the index with the working tree.
+
+Use **Show Markdown source** to review individual changes or stage a block. **⌘F** opens search in the source. Opening another file or switching between staged and unstaged changes returns to source.
+
+Hover over a link to see its destination. Click or press **Enter** to open HTTP and HTTPS links in your browser or `mailto:` links in your mail app.
+
+Only Markdown preview loads remote images. WebKit requests HTTPS images without a referrer and uses HTTPS for addresses that start with `//`. The image host can see the request.
+
+Each side resolves relative images from the document's folder in that version of the repository. Each version can show up to 16 images, with a total limit of 6 MiB for local files and 18 million pixels for local raster images. If an image cannot load, its alt text stays visible. GitIDK also shows the address when the Markdown renderer accepts it.
+
+Raw HTML is disabled. Preview requires WebAssembly and a full UTF-8 diff. Each version can contain up to 256 KiB and 5,000 lines. Very dense documents can also exceed the rendering limit. If rendering fails, GitIDK shows the source and hides **Preview Markdown** for this version of the diff.
 
 ### Image previews
 

@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { afterEdit, changeTree, layout, parentLabels } from "../src/ui/state";
+import { afterEdit, changeTree, layout, parentLabels, singleLineLabel } from "../src/ui/state";
 import {
   displayScale,
   fontZoomGesture,
@@ -179,6 +179,18 @@ test("Folding affects only matching repos and sections", () => {
   expect(layout("unstaged", snapshot("", "B")).open).toBeFalse();
   expect(layout("unstaged", snapshot("A", "B"))).toEqual({ open: true, staged: false, changes: true });
   expect(layout("none", snapshot("A", "B")).open).toBeFalse();
+});
+
+test("Single-line labels mark each mandatory break once and distinguish tabs from spaces", () => {
+  expect(singleLineLabel("LF\nVT\vFF\fCR\rNEL\u0085LS\u2028PS\u2029CRLF\r\n\t end")).toBe(
+    "LF↵VT↵FF↵CR↵NEL↵LS↵PS↵CRLF↵⇥ end",
+  );
+});
+
+test("Single-line labels expose bidi controls and preserve RTL text, emoji and spacing", () => {
+  expect(singleLineLabel("  عربي\u061c 👩‍💻\u00a0\u202eABC\u202c.ts  ")).toBe(
+    "  عربي⟨U+061C⟩ 👩‍💻\u00a0⟨U+202E⟩ABC⟨U+202C⟩.ts  ",
+  );
 });
 
 test("Only duplicate repository names need a distinguishing parent path", () => {

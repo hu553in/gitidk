@@ -87,7 +87,7 @@ export function observe(root: string, notify: () => void, failed: () => void) {
   function add(dir: string, metadata: boolean) {
     try {
       const w = watch(dir, { recursive: true }, (_, file) => {
-        const name = file?.replaceAll("\\", "/") ?? "";
+        const name = file ?? "";
         const inside = metadata || name.startsWith(".git/");
         if (
           inside &&
@@ -96,7 +96,6 @@ export function observe(root: string, notify: () => void, failed: () => void) {
           )
         )
           return;
-        if (!inside && /(^|\/)(node_modules|\.hutch|\.cache|target|\.next)\//.test(name)) return;
         changed();
       });
       w.on("error", () => {
@@ -109,15 +108,18 @@ export function observe(root: string, notify: () => void, failed: () => void) {
     }
   }
   if (!add(root, false)) return;
-  if (!marker.isDirectory())
-    void git(root, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])
+  if (!marker.isDirectory()) {
+    const gitPath = async (option: string) =>
+      (await git(root, ["rev-parse", "--path-format=absolute", option])).replace(/\n$/, "");
+    void Promise.all([gitPath("--git-dir"), gitPath("--git-common-dir")])
       .then((paths) => {
         if (closed) return;
-        for (const dir of new Set(paths.trimEnd().split("\n"))) {
+        for (const dir of new Set(paths)) {
           if (isAbsolute(dir) && resolve(dir) !== join(root, ".git")) add(dir, true);
         }
       })
       .catch(() => {});
+  }
   return () => {
     closed = true;
     clearTimeout(timer);

@@ -1,17 +1,19 @@
+import { isUtf8 } from "node:buffer";
 import { lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { diffAcceptRejectHunk } from "@pierre/diffs";
-import { createTwoFilesPatch } from "diff";
+import { createPatch, OMIT_HEADERS } from "diff";
 import type { Edit, Target, Patch } from "./model";
 import { run, git, checkDirectory, checkRoot, checkPath, configValues, maxPatch } from "./repository";
 import { readImages } from "./images";
+import { rasterImage } from "./media";
 import { isFullChangeDiff, locateRegions, parseSingleFileDiff } from "./regions";
 
 const args = [
   "--no-optional-locks",
   "-c",
-  "core.quotepath=false",
+  "core.quotepath=true",
   "-c",
   "diff.suppressBlankEmpty=false",
   "diff",
@@ -52,17 +54,18 @@ async function readPatch(target: Target) {
   if (!bytes) return notice("Diff exceeds 5 MiB. Only whole-file actions are available.");
   const raw = bytes.toString();
   if (!raw) return notice(untracked ? "Empty file." : "No textual differences.");
-  const binary = bytes.includes(0) || /^Binary files .* differ$/m.test(raw);
-  if (binary || (oldPath && !raw.includes("\n@@ "))) {
+  const hasHunks = raw.includes("\n@@ ");
+  const binary = bytes.includes(0) || raw.includes("\nBinary files ");
+  if (binary || (oldPath && !hasHunks)) {
     const note = binary ? "Binary file." : "File renamed without content changes.";
-    if (!file.submodule && /\.(png|jpe?g|webp|avif|gif)$/i.test(path)) {
+    if (!file.submodule && rasterImage.test(path)) {
       const images = await readImages(target, [...args, ...opts]);
       if (typeof images === "string") return notice(images);
       if (images) return { raw: "", partial: false, images, note: binary ? undefined : note };
     }
     return notice(note);
   }
-  const utf8 = bytes.equals(Buffer.from(raw));
+  const utf8 = isUtf8(bytes);
   if (!utf8 || !full) {
     const note = utf8
       ? "Full diff exceeds 5 MiB. Showing compact context."
@@ -70,10 +73,12 @@ async function readPatch(target: Target) {
     return { ...notice(note, raw), compact: !full, sourceOnly: !utf8 };
   }
   if (file.submodule) return { ...notice("Submodule commit changed.", raw), sourceOnly: true };
-  if (/^((new|deleted) file mode|index .*|old mode|new mode) 120000$/m.test(raw))
+  if (/\n((new|deleted) file mode|index .*|old mode|new mode) 120000\n/.test(raw))
     return { ...notice("Symbolic link.", raw), sourceOnly: true };
-  if (!raw.includes("\n@@ ")) {
-    return notice(/^old mode /m.test(raw) ? "File mode changed." : "No textual differences.");
+  if (!hasHunks) {
+    if (raw.includes("\nnew file mode ")) return { ...notice("Empty file."), empty: "after" as const };
+    if (raw.includes("\ndeleted file mode ")) return { ...notice("Empty file."), empty: "before" as const };
+    return notice(raw.includes("\nold mode ") ? "File mode changed." : "No textual differences.");
   }
   if (file.code !== "M" || oldPath) return { raw, partial: false };
   if (raw.includes("\r\n\\ No newline at end of file"))
@@ -109,15 +114,13 @@ export async function editRegion({ target, region, raw }: Extract<Edit, { kind: 
   const result = diffAcceptRejectHunk(parsed, hunkIndex, { type: stage ? "accept" : "reject", changeIndex });
   const next = (stage ? result.deletionLines : result.additionLines).join("");
   if (indexText === next) throw Error("No changes to apply.");
-  // Reuse Git's quoted filenames. jsdiff only builds the hunk.
   const header = raw.match(/^--- .*\n\+\+\+ .*\n/m)?.[0];
   if (!header) throw Error("Missing file header.");
-  const generated = createTwoFilesPatch("a/file", "b/file", indexText, next, "", "", { context: Infinity });
+  const hunk = createPatch(target.file.path, indexText, next, "", "", {
+    context: Infinity,
+    headerOptions: OMIT_HEADERS,
+  });
   const whitespace = (await configValues(target.root, "apply.whitespace")).at(-1);
   const opts = whitespace === "fix" || whitespace === "strip" ? ["--whitespace=error"] : [];
-  await git(
-    target.root,
-    ["apply", "--cached", ...opts, "-"],
-    header + generated.slice(generated.indexOf("@@ ")),
-  );
+  await git(target.root, ["apply", "--cached", ...opts, "-"], header + hunk);
 }

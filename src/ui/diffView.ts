@@ -2,6 +2,27 @@ import type { CodeViewDiffItem, FileDiffMetadata } from "@pierre/diffs";
 import type { Patch, Region, Zoom } from "../model";
 import { locateRegions, parseSingleFileDiff } from "../regions";
 
+export function markdownDocuments(
+  path: string,
+  patch: Patch,
+  file?: FileDiffMetadata,
+): { before?: string; after?: string } | undefined {
+  if (!/\.(md|markdown)$/i.test(path) || patch.compact || patch.sourceOnly) return;
+  if (patch.empty) return { [patch.empty]: "" };
+  const maxLines = 5000;
+  if (!file || file.deletionLines.length > maxLines || file.additionLines.length > maxLines) return;
+  const before = file.type === "new" ? undefined : file.deletionLines.join("");
+  const after = file.type === "deleted" ? undefined : file.additionLines.join("");
+  for (const text of [before, after]) {
+    if (!text) continue;
+    if (new Blob([text]).size > 256 * 1024) return;
+    const lines = text.split(/\r\n?|\n/, maxLines + 2);
+    if (lines.at(-1) === "") lines.pop();
+    if (lines.length > maxLines) return;
+  }
+  return { before, after };
+}
+
 export function svgImages(path: string, patch: Patch, file: FileDiffMetadata): Patch["images"] {
   if (!/\.svg$/i.test(path) || patch.compact || patch.sourceOnly) return;
   const url = (lines: string[]) => {

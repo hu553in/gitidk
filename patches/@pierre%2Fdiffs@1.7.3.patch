@@ -5,3 +5,20 @@ diff --git a/dist/components/CodeView.js b/dist/components/CodeView.js
 -		this.search.flushMatches();
 +		this.search.flushMatches();
 +		if (this.layoutDirtyIndex != null) return this.render();
+diff --git a/dist/utils/trimPatchContext.js b/dist/utils/trimPatchContext.js
+--- a/dist/utils/trimPatchContext.js
++++ b/dist/utils/trimPatchContext.js
+@@ -14 +14 @@
+-		const parsedHunkHeader = line.match(HUNK_HEADER);
++		const parsedHunkHeader = line.startsWith("@@ ") ? line.match(HUNK_HEADER) : null;
+diff --git a/dist/utils/parsePatchFiles.js b/dist/utils/parsePatchFiles.js
+--- a/dist/utils/parsePatchFiles.js
++++ b/dist/utils/parsePatchFiles.js
+@@ -3 +2,0 @@
+-import { cleanLastNewline } from "./cleanLastNewline.js";
+@@ -247 +246 @@
+-						const cleanedLine = cleanLastNewline(line);
++						const cleanedLine = line.slice(0, -1);
+@@ -256 +255 @@
+-						const cleanedLine = cleanLastNewline(line);
++						const cleanedLine = line.slice(0, -1);

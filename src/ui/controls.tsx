@@ -1,3 +1,4 @@
+import { createFileTreeIconResolver } from "@pierre/trees";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Alert02Icon,
@@ -7,24 +8,13 @@ import {
   Delete02Icon,
   Add01Icon,
   MinusSignIcon,
-  File01Icon,
   RepositoryIcon,
-  FileCodeIcon,
-  Settings01Icon,
-  Image01Icon,
-  ReactIcon,
-  JavaScriptIcon,
-  PythonIcon,
-  Book01Icon,
-  PaintBoardIcon,
-  CommandLineIcon,
-  SourceCodeIcon,
 } from "@hugeicons/core-free-icons";
 import type { ComponentProps } from "react";
 import { labels } from "../labels";
 import type { Side, Target } from "../model";
 import { send } from "./api";
-import { canDiscard, leaf } from "./state";
+import { canDiscard } from "./state";
 export type Glyph = ComponentProps<typeof HugeiconsIcon>["icon"];
 export function Icon({ icon, size = 16, spin = false }: { icon: Glyph; size?: number; spin?: boolean }) {
   return (
@@ -66,59 +56,29 @@ export function Problem({ text, onClose }: { text: string; onClose?: () => void 
     </div>
   );
 }
-function fileStyle(name: string): [Glyph, string] {
-  const ext = name.split(".").at(-1)?.toLowerCase();
-  switch (ext) {
-    case "ts":
-    case "mts":
-      return [FileCodeIcon, "#6eaff2"];
-    case "tsx":
-    case "jsx":
-      return [ReactIcon, "#69cee6"];
-    case "js":
-    case "mjs":
-    case "cjs":
-      return [JavaScriptIcon, "#e4ca66"];
-    case "md":
-    case "mdx":
-      return [Book01Icon, "#82b3e8"];
-    case "css":
-    case "scss":
-    case "sass":
-      return [PaintBoardIcon, "#cfa0eb"];
-    case "jpg":
-    case "jpeg":
-    case "png":
-    case "svg":
-    case "webp":
-    case "avif":
-    case "gif":
-      return [Image01Icon, "#b5a2e8"];
-    case "json":
-    case "yaml":
-    case "toml":
-    case "yml":
-      return [Settings01Icon, "#dfbc77"];
-    case "go":
-    case "rs":
-    case "html":
-    case "java":
-      return [SourceCodeIcon, ext === "go" ? "#6bc6da" : "#e79273"];
-    case "py":
-      return [PythonIcon, "#94bbfa"];
-    case "sh":
-    case "zsh":
-      return [CommandLineIcon, "#80c89d"];
-    default:
-      return [File01Icon, "#989ea9"];
-  }
-}
+const { resolveIcon } = createFileTreeIconResolver("complete");
+const defaultFile = resolveIcon("file-tree-icon-file", "");
+
 export function FileIcon({ path }: { path: string }) {
-  const [icon, color] = path.endsWith("/") ? [RepositoryIcon, "var(--muted)"] : fileStyle(leaf(path));
+  if (path.endsWith("/"))
+    return (
+      <span className="flex shrink-0 text-(--muted)">
+        <Icon icon={RepositoryIcon} />
+      </span>
+    );
+  const icon = resolveIcon("file-tree-icon-file", path);
+  // Trees 1.5 can return inherited properties for names like "constructor".
+  const { name, token } = typeof icon.token === "string" ? icon : defaultFile;
   return (
-    <span style={{ color }} className="flex shrink-0">
-      <Icon icon={icon} />
-    </span>
+    <svg
+      aria-hidden="true"
+      className="shrink-0"
+      width={16}
+      height={16}
+      style={{ color: `var(--trees-file-icon-color-${token}, var(--muted))` }}
+    >
+      <use href={`#${name}`} />
+    </svg>
   );
 }
 export type FileState = Side | "conflict";
