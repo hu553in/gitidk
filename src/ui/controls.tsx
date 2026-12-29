@@ -91,6 +91,8 @@ function fileStyle(name: string): [Glyph, string] {
     case "png":
     case "svg":
     case "webp":
+    case "avif":
+    case "gif":
       return [Image01Icon, "#b5a2e8"];
     case "json":
     case "yaml":

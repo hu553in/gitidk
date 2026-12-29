@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { diffAcceptRejectHunk } from "@pierre/diffs";
 import { createTwoFilesPatch } from "diff";
 import type { Edit, Target, Patch } from "./model";
-import { run, git, checkDirectory, checkRoot, checkPath, configValues } from "./repository";
+import { run, git, checkDirectory, checkRoot, checkPath, configValues, maxPatch } from "./repository";
 import { readImages } from "./images";
 import { isFullChangeDiff, locateRegions, parseSingleFileDiff } from "./regions";
 
@@ -46,7 +46,7 @@ async function readPatch(target: Target) {
     paths = ["/dev/null", path === "-" ? "./-" : path];
   } else opts.push(oldPath ? "--find-renames" : "--no-renames");
   const diff = (lines: number) =>
-    run(root, [...args, ...opts, "-U" + lines, "--", ...paths], { bounded: true, allowOne: untracked });
+    run(root, [...args, ...opts, "-U" + lines, "--", ...paths], { maxBytes: maxPatch, allowOne: untracked });
   const full = await diff(10_000_000);
   const bytes = full ?? (!untracked ? await diff(3) : undefined);
   if (!bytes) return notice("Diff exceeds 5 MiB. Only whole-file actions are available.");
@@ -55,8 +55,9 @@ async function readPatch(target: Target) {
   const binary = bytes.includes(0) || /^Binary files .* differ$/m.test(raw);
   if (binary || (oldPath && !raw.includes("\n@@ "))) {
     const note = binary ? "Binary file." : "File renamed without content changes.";
-    if (!file.submodule && /\.(png|jpe?g|webp)$/i.test(path)) {
+    if (!file.submodule && /\.(png|jpe?g|webp|avif|gif)$/i.test(path)) {
       const images = await readImages(target, [...args, ...opts]);
+      if (typeof images === "string") return notice(images);
       if (images) return { raw: "", partial: false, images, note: binary ? undefined : note };
     }
     return notice(note);
@@ -66,11 +67,11 @@ async function readPatch(target: Target) {
     const note = utf8
       ? "Full diff exceeds 5 MiB. Showing compact context."
       : "Non-UTF-8 data. Partial staging is disabled.";
-    return { ...notice(note, raw), compact: !full };
+    return { ...notice(note, raw), compact: !full, sourceOnly: !utf8 };
   }
-  if (file.submodule) return notice("Submodule commit changed.", raw);
+  if (file.submodule) return { ...notice("Submodule commit changed.", raw), sourceOnly: true };
   if (/^((new|deleted) file mode|index .*|old mode|new mode) 120000$/m.test(raw))
-    return notice("Symbolic link.", raw);
+    return { ...notice("Symbolic link.", raw), sourceOnly: true };
   if (!raw.includes("\n@@ ")) {
     return notice(/^old mode /m.test(raw) ? "File mode changed." : "No textual differences.");
   }
@@ -81,11 +82,11 @@ async function readPatch(target: Target) {
   if (!parsed || !isFullChangeDiff(parsed)) return notice("Only whole-file actions are available.", raw);
 
   const indexText = (side === "changes" ? parsed.deletionLines : parsed.additionLines).join("");
-  const index = await run(root, ["cat-file", "blob", ":0:" + path], { bounded: true });
+  const index = await run(root, ["cat-file", "blob", ":0:" + path], { maxBytes: maxPatch });
   if (!index?.equals(Buffer.from(indexText)))
     return notice("Index content differs. Partial staging is disabled.", raw);
   if (side === "staged") {
-    const base = await run(root, ["cat-file", "blob", "HEAD:" + path], { bounded: true });
+    const base = await run(root, ["cat-file", "blob", "HEAD:" + path], { maxBytes: maxPatch });
     if (!base?.equals(Buffer.from(parsed.deletionLines.join(""))))
       return notice("Base content differs. Partial staging is disabled.", raw);
   }

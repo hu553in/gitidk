@@ -15,6 +15,11 @@ import {
   LayoutTwoColumnIcon,
   Cancel01Icon,
   Search01Icon,
+  Image01Icon,
+  SourceCodeIcon,
+  ZoomInIcon,
+  ZoomOutIcon,
+  RefreshCcwIcon,
 } from "@hugeicons/core-free-icons";
 import { labels } from "../labels";
 import type { Command, Fold, View } from "../model";
@@ -26,10 +31,15 @@ export const folds: { value: Fold; short: string; label: string; icon: Glyph }[]
   { value: "none", short: "None", label: labels.collapseAll, icon: ArrowShrink01Icon },
 ];
 
-const shortcuts: Partial<Record<Command, string>> = {
+export type ViewerMode = "diff" | "svg-source" | "svg-preview";
+export type PaletteCommand = Command | "svg";
+const shortcuts: Partial<Record<PaletteCommand, string>> = {
   add: "⌘O",
   refresh: "⌘R",
   quit: "⌘Q",
+  zoomIn: "⌘+",
+  zoomOut: "⌘−",
+  resetZoom: "⌘0",
 };
 
 export function Palette({
@@ -37,13 +47,15 @@ export function Palette({
   setOpen,
   execute,
   view,
+  viewerMode,
 }: {
   open: boolean;
   setOpen: (v: boolean) => void;
-  execute: (cmd: Command) => void;
+  execute: (cmd: PaletteCommand) => void;
   view: View;
+  viewerMode?: ViewerMode;
 }) {
-  const items: { value: Command; label: string; icon: Glyph; keywords: string[] }[] = [
+  const items: { value: PaletteCommand; label: string; icon: Glyph; keywords: string[] }[] = [
     { value: "add", label: labels.add, icon: FolderAddIcon, keywords: ["добавить", "открыть"] },
     { value: "refresh", label: labels.refresh, icon: RefreshIcon, keywords: ["refresh", "обновить"] },
     ...folds.map(({ short, ...item }) => ({ ...item, keywords: [short] })),
@@ -77,8 +89,22 @@ export function Palette({
       icon: view.split_diff ? ListViewIcon : LayoutTwoColumnIcon,
       keywords: ["split", "side by side", "unified", "рядом"],
     },
-    { value: "quit", label: labels.quit, icon: Cancel01Icon, keywords: ["выход"] },
   ];
+  if (viewerMode) {
+    items.push(
+      { value: "zoomIn", label: labels.zoomIn, icon: ZoomInIcon, keywords: ["larger", "font"] },
+      { value: "zoomOut", label: labels.zoomOut, icon: ZoomOutIcon, keywords: ["smaller", "font"] },
+      { value: "resetZoom", label: labels.resetZoom, icon: RefreshCcwIcon, keywords: ["fit", "font"] },
+    );
+    if (viewerMode !== "diff")
+      items.push({
+        value: "svg",
+        label: viewerMode === "svg-source" ? "Preview SVG" : "Show SVG source",
+        icon: viewerMode === "svg-source" ? Image01Icon : SourceCodeIcon,
+        keywords: ["svg", "image", "preview", "source"],
+      });
+  }
+  items.push({ value: "quit", label: labels.quit, icon: Cancel01Icon, keywords: ["выход"] });
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogBackdrop className="backdrop" />
@@ -88,7 +114,7 @@ export function Palette({
           items={items}
           onAction={(id) => {
             setOpen(false);
-            execute(id as Command);
+            execute(id as PaletteCommand);
           }}
         >
           <div className="palette-search">

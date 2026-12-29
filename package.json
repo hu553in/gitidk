@@ -4,10 +4,11 @@
   "type": "module",
   "version": "0.1.0",
   "scripts": {
-    "web": "electrobun prepare && clang -fobjc-arc -dynamiclib -framework AppKit src/window.m -o .hutch/window.dylib && vite build --logLevel warn",
+    "native": "electrobun prepare && clang -fobjc-arc -dynamiclib -framework AppKit src/window.m -o .hutch/window.dylib",
+    "web": "bun run native && vite build --logLevel warn",
     "dev": "bun run web -- --mode development && electrobun dev",
     "build": "bun run web && electrobun build --env=stable && codesign --force --deep --sign - build/stable-macos-*/GitIDK.app && codesign --verify --deep --strict build/stable-macos-*/GitIDK.app",
-    "verify": "electrobun prepare && bun fmt --check && bun lint && bun check && bun test"
+    "verify": "bun run native && bun fmt --check && bun lint && bun check && bun test"
   },
   "dependencies": {
     "@hugeicons/core-free-icons": "4.5.1",

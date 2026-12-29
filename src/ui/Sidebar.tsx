@@ -182,7 +182,7 @@ function Content({
             e.preventDefault();
             if (!e.repeat && canCommit) commit();
           }}
-          placeholder={`Commit message for ${detached ? "detached HEAD" : s.branch}`}
+          placeholder="Commit message"
         />
         <div className="commit-row grid grid-cols-3 gap-1.5">
           <button

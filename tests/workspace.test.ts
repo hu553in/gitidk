@@ -3,6 +3,7 @@ import { mkdtemp, rm, realpath, symlink, readlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadWorkspace, saveWorkspace } from "../src/workspace";
+import { diffFontSize } from "../src/sizing";
 import { discard } from "../src/discard";
 import { status, git } from "../src/git";
 import { open } from "../src/open";
@@ -107,6 +108,26 @@ test("Older workspaces keep their diff context and save wrap and split independe
   }
   await Bun.write(path, JSON.stringify({ repos: [root], view: { split_diff: "false" } }));
   expect((await loadWorkspace(path)).error).toBeTruthy();
+});
+
+test("Diff font size survives a restart and stays separate from view flags and sidebar width", async () => {
+  const root = await temp();
+  const file = join(root, "repos.json");
+  await Bun.write(file, JSON.stringify({ repos: [root], width: 365, view: { split_diff: true } }));
+  const settings = await loadWorkspace(file);
+  expect(diffFontSize(settings.fontSize)).toBe(12.5);
+  const larger = diffFontSize(settings.fontSize, "zoomIn");
+  expect(larger).toBe(13.5);
+  await saveWorkspace({ ...settings, fontSize: larger }, file);
+  expect(await loadWorkspace(file)).toEqual({ ...settings, fontSize: 13.5 });
+  expect(diffFontSize(24.5, "zoomIn")).toBe(24.5);
+  expect(diffFontSize(10.5, "zoomOut")).toBe(10.5);
+  expect(diffFontSize(17.5, "zoomOut")).toBe(16.5);
+  expect(diffFontSize(23.5, "resetZoom")).toBe(12.5);
+  await Bun.write(file, JSON.stringify({ ...settings, fontSize: 999 }));
+  expect((await loadWorkspace(file)).fontSize).toBe(24.5);
+  await Bun.write(file, JSON.stringify({ ...settings, fontSize: "invalid" }));
+  expect(diffFontSize((await loadWorkspace(file)).fontSize)).toBe(12.5);
 });
 
 test("Discard keeps the staged content and rejects a file saved during confirmation", async () => {

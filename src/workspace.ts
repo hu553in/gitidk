@@ -4,6 +4,7 @@ import { isAbsolute, join, dirname, resolve } from "node:path";
 import { homedir } from "node:os";
 import writeFileAtomic from "write-file-atomic";
 import { git } from "./git";
+import { diffFontSize } from "./sizing";
 import type { Workspace } from "./model";
 
 const path =
@@ -41,6 +42,7 @@ export async function loadWorkspace(file = path): Promise<Workspace> {
       repos: [...new Set<string>(repos)],
       view,
       width: Number.isFinite(data.width) ? data.width : undefined,
+      fontSize: Number.isFinite(data.fontSize) ? diffFontSize(data.fontSize) : undefined,
     };
   } catch (error) {
     return {

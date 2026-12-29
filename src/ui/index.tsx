@@ -2,9 +2,11 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider, useIsMutating, useMutation, useQueries, useQuery } from "@tanstack/react-query";
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -16,15 +18,25 @@ import { Menu } from "@ui-sdk/react/menu";
 import { useShortcut } from "@ui-sdk/react/shortcuts";
 import { Add01Icon, Folder01Icon } from "@hugeicons/core-free-icons";
 import { labels } from "../labels";
-import { clampSidebar, diffMin, dividerWidth, splitDiffMin, sidebarMax, sidebarMin } from "../sizing";
-import type { Command, Selection, Workspace, Update, Target } from "../model";
+import {
+  clampSidebar,
+  defaultFontSize,
+  diffFontSize,
+  diffMin,
+  dividerWidth,
+  splitDiffMin,
+  sidebarMax,
+  sidebarMin,
+} from "../sizing";
+import type { Selection, Workspace, Update, Target } from "../model";
 import { api, client, send, refresh, signals, statusQuery, message } from "./api";
 import { Repository, Chevron } from "./Sidebar";
 import { ActionsMenu, menuController, More } from "./ActionsMenu";
 import { afterEdit, dirty, fileOf, folded, layout, leaf, parent, parentLabels, type Layout } from "./state";
 import { Problem, Tool, Icon } from "./controls";
-import { Palette, folds } from "./Palette";
-import { DiffPane } from "./Diff";
+import { Palette, folds, type PaletteCommand, type ViewerMode } from "./Palette";
+import { DiffPane, type Viewer } from "./Diff";
+import { zoomBlocked } from "./diffView";
 import { sidebarFocusTarget, type Callbacks } from "./operations";
 import "./style.css";
 
@@ -126,6 +138,13 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
   const [groups, setGroups] = useState<Record<string, boolean>>({});
   const [errors, setErrors] = useState<Record<string, string | undefined>>({});
   const [palette, setPalette] = useState(false);
+  const viewer = useRef<Viewer>(undefined);
+  const [viewerMode, setViewerMode] = useState<ViewerMode>();
+  const setViewer = useCallback((next?: Viewer) => {
+    viewer.current = next;
+    if (next?.svg) setViewerMode(next.svg.source ? "svg-source" : "svg-preview");
+    else setViewerMode(next && "diff");
+  }, []);
   const [notice, setNotice] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const added = useRef(new Set<string>());
@@ -155,6 +174,13 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
     onError: (e) => setNotice(message(e)),
   });
   const update = config.mutate;
+  const [fontSize, zoomFont] = useReducer(diffFontSize, workspace.fontSize ?? defaultFontSize);
+  const lastSize = useRef(fontSize);
+  useEffect(() => {
+    if (fontSize === lastSize.current) return;
+    lastSize.current = fontSize;
+    update({ fontSize });
+  }, [fontSize, update]);
   const entries = results.map(({ data, error, isPending }, i) => ({
     root: repos[i],
     status: error ? undefined : data,
@@ -214,8 +240,16 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
     },
   };
 
-  function run(cmd: Command) {
+  function run(cmd: PaletteCommand, fromPalette = false) {
     switch (cmd) {
+      case "svg":
+        viewer.current?.svg?.toggle();
+        return;
+      case "zoomIn":
+      case "zoomOut":
+      case "resetZoom":
+        if (fromPalette || !zoomBlocked()) viewer.current?.zoom(cmd);
+        return;
       case "add":
         update({ add: true });
         return;
@@ -402,6 +436,9 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                 key={JSON.stringify(selected)}
                 target={target}
                 status={selectedStatus}
+                fontSize={fontSize}
+                zoomFont={zoomFont}
+                setViewer={setViewer}
                 split={view.split_diff && wide}
                 wrap={view.wrap_lines}
                 collapsed={view.collapse_unchanged}
@@ -428,7 +465,13 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
           </ResizablePanel>
         )}
       </Split>
-      <Palette open={palette} setOpen={setPalette} execute={run} view={view} />
+      <Palette
+        open={palette}
+        setOpen={setPalette}
+        execute={(cmd) => run(cmd, true)}
+        view={view}
+        viewerMode={viewerMode}
+      />
     </>
   );
 }

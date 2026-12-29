@@ -17,7 +17,7 @@ bun run dev
 
 Bun applies a small patch to Pierre Diffs 1.7.3 so Find can scroll to a match after expanding folded lines. When upgrading Pierre, check that the first search jumps directly to a hidden match.
 
-Run `bun run verify` to prepare the SDK, check formatting, lint the code, check types, and run tests in temporary repositories.
+Run `bun run verify` to prepare the SDK, compile the macOS window helper, check formatting, lint the code, check types, and run tests in temporary repositories.
 
 To build, sign locally, and open the app on Apple Silicon, run these commands.
 
@@ -50,8 +50,6 @@ Press **⌘R** to reload the local Git status of all repositories and refresh th
 
 Click a file to open its diff. Use the chevrons in the header to expand or collapse unchanged lines. The green plus marks staged changes, the amber dot marks unstaged changes, and the red warning marks a conflict. When a file has both staged and unstaged changes, click that status in the diff header to switch between them.
 
-GitIDK previews PNG, JPEG, and WebP images up to 5 MiB and 16,777,216 pixels each. The old image appears on the left and the new one on the right in either diff mode. Added and deleted files show one image. Click a scaled image or focus it and press **Enter** or **Space** to see it at actual size. Repeat to fit it back in the pane. SVG files use the text diff.
-
 Press **⌘F** to search the open text diff, including removed lines and collapsed context. With focus in Find or the diff, use **⌘G** for the next match, **⇧⌘G** for the previous one, and **Esc** to close Find. In the search field, **Enter** and **⇧Enter** also step forward and back. In a compact diff, Find searches only the lines GitIDK loaded.
 
 Diffs start in a unified view with horizontal scrolling. Use **⌘K** or the **View** menu to turn on **Wrap long lines in diffs** or **Show diffs side by side**. GitIDK remembers both settings independently. In side-by-side view, Find counts matches on unchanged lines once per column. If the pane gets too narrow for two columns, GitIDK switches to a unified view until you widen it again.
@@ -60,6 +58,28 @@ Diffs start in a unified view with horizontal scrolling. Use **⌘K** or the **V
 - In the diff gutter, one **+** or **−** button appears on the first changed line of each block. The button acts on the whole block.
 
 After you stage or unstage a change, the diff stays open as long as the file has changes in that section. Otherwise, GitIDK opens the next file in the same section, or the previous file if you reached the end. When the section is empty, the diff closes. Click **×** in the header to close it at any time.
+
+### Zoom the open diff
+
+Press **⌘+** or **⌘=** to zoom in, **⌘−** to zoom out, and **⌘0** to reset. You can also hold **⌘** and scroll over the diff, or use **View** or **⌘K**. In text diffs, zoom changes the code font across repositories. GitIDK remembers the size between 10.5 and 24.5 px. Reset restores 12.5 px.
+
+When a text field has focus, use **⌘K** to zoom. Zoom shortcuts and the **View** zoom commands are inactive while you type.
+
+Images start at **Fit**, which leaves small images at their original size. Click a detail to zoom in or **⌥-click** to zoom out. Hold **⌘** and scroll to zoom around the pointer. Scroll without **⌘** to pan.
+
+When both images are present, the old one appears on the left and the new one on the right. Each side pans and zooms independently. An outline marks the active side, initially the right. Click, scroll, or focus an image to direct commands to it. Press **⌘0** to fit the active side.
+
+Move the pointer near the bottom of the viewer to compare both scales, even at **Fit**. Narrow views hide the pixel dimensions. Click **Fit** on either image to reset just that side.
+
+Added and deleted files show one image. Hover near the bottom to see its scale when zoomed in. Zoom resets when the image changes, you open another file, or you switch between staged and unstaged changes.
+
+### Image previews
+
+GitIDK shows the original PNG, JPEG, WebP, or AVIF file up to 3 MiB and 9 million pixels per version. Previewing a file leaves it and the Git index unchanged. If either version exceeds a limit, GitIDK skips the preview. Whole-file actions remain available.
+
+GitIDK passes the original GIF to WebKit for playback. The limit is 2 MiB and 2 million pixels.
+
+Full SVG diffs open as isolated images. External styles and resources may be missing. Press **⌘K** and choose **Show SVG source** to search or stage individual blocks when available. Choose **Preview SVG** to switch back. Compact diffs and SVGs that cannot render open as source.
 
 ### Partial staging
 

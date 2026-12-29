@@ -23,7 +23,7 @@ export const maxPatch = 5 * 1024 * 1024;
 export async function run(
   root: string,
   args: string[],
-  options: { input?: string; allowOne?: boolean; bounded?: boolean } = {},
+  options: { input?: string; allowOne?: boolean; maxBytes?: number } = {},
 ) {
   const env = { ...process.env };
   for (const key of inherited) delete env["GIT_" + key];
@@ -47,7 +47,7 @@ export async function run(
   let size = 0;
   for await (const chunk of child.stdout) {
     size += chunk.byteLength;
-    if (options.bounded && size > maxPatch) {
+    if (options.maxBytes !== undefined && size > options.maxBytes) {
       child.kill();
       await Promise.all([child.exited, error]);
       return;

@@ -676,6 +676,46 @@ kbd {
   line-height: 1.5;
   text-wrap: balance;
 }
+.viewer {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  position: relative;
+}
+button.zoom-pill {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: flex;
+  gap: var(--gap-lg);
+  align-items: center;
+  height: 32px;
+  padding: 0 13px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: #2b2c31f2;
+  box-shadow: 0 3px 12px #0005;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  white-space: nowrap;
+  transition:
+    opacity 140ms,
+    visibility 140ms;
+}
+.zoom-pill span + span {
+  border-left: 1px solid var(--border);
+  padding-left: var(--gap-lg);
+  color: var(--blue);
+  font-weight: 550;
+}
+.zoom-pill[data-visible="false"]:not(:hover, :focus-visible) {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
 .image-pane {
   display: flex;
   flex: 1;
@@ -683,30 +723,30 @@ kbd {
   overflow: auto;
   overscroll-behavior: contain;
 }
+.image-pane:has([aria-current="true"]) {
+  outline: 1px solid color-mix(in srgb, var(--blue) 60%, transparent);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
 .image-pane button {
   flex: none;
+  overflow: clip;
   margin: auto;
-  cursor: zoom-in;
 }
 .image-pane button:active:enabled {
   filter: none;
 }
-.image-pane button:disabled {
-  cursor: default;
-  opacity: 1;
-}
-.image-pane button[aria-pressed="true"] {
-  cursor: zoom-out;
-}
 .image-pane img {
-  max-width: 100cqw;
-  max-height: 100cqh;
+  max-width: none;
   background: repeating-conic-gradient(var(--hover-strong) 0 25%, transparent 0 50%) 0 0 / 16px 16px
     var(--surface);
 }
-.image-pane [aria-pressed="true"] img {
-  max-width: none;
-  max-height: none;
+.image-pane img[src^="data:image/svg+xml"] {
+  background: repeating-conic-gradient(#888 0 25%, #777 0 50%) 0 0 / 16px 16px;
+}
+.image-pane img:not([style]) {
+  max-width: 100cqw;
+  max-height: 100cqh;
 }
 .empty {
   position: relative;
@@ -738,7 +778,6 @@ kbd {
   user-select: text;
   -webkit-user-select: text;
   --diffs-font-family: "SF Mono",Menlo,monospace;
-  --diffs-font-size: 12.5px;
 }
 .diff-scroll:focus-visible {
   outline: var(--focus-ring);
@@ -750,7 +789,7 @@ kbd {
   background: var(--accent);
   color: #fff;
   position: absolute;
-  top: 1px;
+  top: max(1px, calc((var(--diffs-line-height) - 18px) / 2));
   left: 5px;
   border-radius: var(--radius-sm);
   box-shadow: 0 1px 2px #1114;
@@ -897,6 +936,7 @@ kbd {
   }
 }
 @container (max-width:530px) {
+  .zoom-dimensions,
   .stats,
   .crumb {
     display: none;

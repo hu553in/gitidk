@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { branches, commitHash, edit, git, patch, push, status } from "../src/git";
 import { locateRegions, parseSingleFileDiff } from "../src/regions";
 import { rev } from "../src/ui/state";
+import { diffItem, svgImages } from "../src/ui/diffView";
 import type { Side, Status } from "../src/model";
 
 setDefaultTimeout(30_000);
@@ -153,9 +154,9 @@ test("Image diffs keep HEAD, index and working bytes separate across both sides 
   expect(rename.note).toBe("File renamed without content changes.");
 });
 
-test("JPEG and WebP previews keep the original encoding and fall back for unsupported data", async () => {
+test("JPEG, WebP and AVIF keep the original bytes and corrupt files fall back to binary", async () => {
   const preview = (path: string) => patch({ root, side: "changes", file: { path, code: "?" } });
-  for (const format of ["jpeg", "webp"] as const) {
+  for (const format of ["jpeg", "webp", "avif"] as const) {
     const data = await new Bun.Image(png)[format]().bytes();
     const path = "preview." + format;
     await write(path, data);
@@ -167,8 +168,120 @@ test("JPEG and WebP previews keep the original encoding and fall back for unsupp
   expect((await preview("a.png")).raw).toContain("+version ");
   await write("a.png", png.subarray(0, 40));
   expect((await preview("a.png")).note).toBe("Binary file.");
-  await write("a.png", Buffer.concat([png, Buffer.alloc(5 * 1024 * 1024)]));
-  expect((await preview("a.png")).images).toBeUndefined();
+});
+
+test("HEIC and HEIF are excluded by extension and by detected format", async () => {
+  const heic = await new Bun.Image(png).heic().buffer();
+  const heif = Buffer.from(heic);
+  heif.write("mif1", 8);
+  for (const [path, data] of [
+    ["photo.HEIC", png],
+    ["photo.heif", png],
+    ["photo.jpg", heic],
+    ["photo.avif", heif],
+  ] as const) {
+    await write(path, data);
+    const result = await patch({ root, side: "changes", file: { path, code: "?" } });
+    expect(result).toEqual({ raw: "", partial: false, note: "Binary file." });
+  }
+});
+
+test("GIFs keep both frames within the byte and logical screen limits", async () => {
+  const preview = (path: string) => patch({ root, side: "changes", file: { path, code: "?" } });
+  const gif = Buffer.from(
+    "R0lGODlhDAAMAPAAAP8AAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQADAAAACwAAAAADAAMAAACCoSPqcvtD6OclBUAIfkEAAwAAAAsAAAAAAwADACAAAD/AAAAAgqEj6nL7Q+jnJQVADs=",
+    "base64",
+  );
+  await write("animation.gif", gif);
+  expect((await preview("animation.gif")).images).toEqual({ after: imageURL(gif, "gif") });
+  const largeCanvas = Buffer.from(gif);
+  largeCanvas.writeUInt16LE(2000, 6);
+  largeCanvas.writeUInt16LE(1001, 8);
+  await write("animation.gif", largeCanvas);
+  expect((await preview("animation.gif")).note).toContain("GIF too large");
+  const hugeGif = Buffer.from(gif);
+  const firstFrameSize = gif.indexOf(0x2c) + 5;
+  for (const offset of [6, firstFrameSize]) {
+    hugeGif.writeUInt16LE(16_384, offset);
+    hugeGif.writeUInt16LE(16_384, offset + 2);
+  }
+  await write("renamed.png", hugeGif);
+  expect((await preview("renamed.png")).note).toContain("GIF too large");
+  await write("animation.gif", Buffer.concat([gif, Buffer.alloc(2 * 1024 * 1024)]));
+  expect((await preview("animation.gif")).note).toContain("GIF too large");
+  await command("add", "animation.gif");
+  const [file] = (await status(root)).staged;
+  expect((await patch({ root, file, side: "staged" })).note).toContain("GIF too large");
+});
+
+test("An original at both limits can appear on either side of the diff", async () => {
+  const path = "photo.jpg";
+  const photo = Buffer.alloc(3 * 1024 * 1024);
+  photo.set(await new Bun.Image(png).resize(3000, 3000).jpeg().bytes());
+  await write(path, photo);
+  const original = imageURL(photo, "jpeg");
+  const untracked = await patch({ root, side: "changes", file: { path, code: "?" } });
+  expect(untracked.images).toEqual({ after: original });
+  await command("add", path);
+  const index = await command("rev-parse", ":" + path);
+  await write(path, png);
+  const current = await status(root);
+  const staged = await patch({ root, side: "staged", file: current.staged[0] });
+  const working = await patch({ root, side: "changes", file: current.changes[0] });
+  expect(staged.images).toEqual({ after: original });
+  expect(working.images).toEqual({ before: original, after: imageURL(png) });
+  expect(await command("rev-parse", ":" + path)).toBe(index);
+  expect(await Bun.file(join(root, path)).bytes()).toEqual(png);
+});
+
+test("Oversized images leave only whole-file actions in both diffs", async () => {
+  const path = "large.jpg";
+  const preview = (side: Side) => status(root).then((s) => patch({ root, side, file: s[side][0] }));
+  const limited = {
+    raw: "",
+    partial: false,
+    note: "Image too large to preview. The limit is 3 MiB and 9 million pixels per image.",
+  };
+  await write(path, await new Bun.Image(png).resize(3001, 3000).jpeg().bytes());
+  expect(await preview("changes")).toEqual(limited);
+  const large = Buffer.alloc(3 * 1024 * 1024 + 1);
+  large.set(png);
+  await write(path, large);
+  expect(await preview("changes")).toEqual(limited);
+  await command("add", path);
+  await write(path, png);
+  expect(await preview("staged")).toEqual(limited);
+  expect(await preview("changes")).toEqual(limited);
+});
+
+test("SVG previews use the full staged and working sides, even with collapsed context", async () => {
+  const path = "icon.SVG";
+  const svg = (color: string) =>
+    '<svg xmlns="http://www.w3.org/2000/svg">\n' +
+    "<!-- π -->\n".repeat(12) +
+    `<path fill="${color}" d="M1 1L4 2L8 9Z"/>\n` +
+    "<!-- end -->\n".repeat(12) +
+    "</svg>";
+  const preview = async (side: Side) => {
+    const data = await patch({ root, side, file: (await status(root))[side][0] });
+    const item = diffItem(data, true)!;
+    const images = svgImages(path, data, item.fileDiff);
+    const decode = (src?: string) => src && decodeURIComponent(src.split(",")[1]);
+    return [decode(images?.before), decode(images?.after), item.annotations?.length];
+  };
+  await write(path, svg("red"));
+  expect(await preview("changes")).toEqual([undefined, svg("red"), 0]);
+  await command("add", path);
+  await command("commit", "-qm", "base");
+  await write(path, svg("currentColor"));
+  await command("add", path);
+  await write(path, svg("#fff"));
+  expect(await preview("staged")).toEqual([svg("red"), svg("currentColor"), 1]);
+  expect(await preview("changes")).toEqual([svg("currentColor"), svg("#fff"), 1]);
+  await write(path, svg("blue") + "\r");
+  expect(await preview("changes")).toEqual([svg("currentColor"), svg("blue"), 0]);
+  await unlink(join(root, path));
+  expect(await preview("changes")).toEqual([svg("currentColor"), undefined, 0]);
 });
 
 test("A broken index image cannot borrow the HEAD or working image on either side", async () => {

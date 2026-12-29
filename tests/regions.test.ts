@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { CodeViewSearchScan, DiffHunksRenderer, type FileDiffMetadata } from "@pierre/diffs";
 import { parseSingleFileDiff } from "../src/regions";
-import { diffItem } from "../src/ui/diffView";
+import { diffItem, svgImages } from "../src/ui/diffView";
 
 const header = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n";
 
@@ -60,6 +60,17 @@ test("Find preserves file line numbers in compact context without enabling parti
     ["additions", 1000],
   ]);
   expect(item.annotations).toEqual([]);
+});
+
+test("Compact or non-UTF-8 SVG source never becomes an image, even for one hunk at the start", () => {
+  const raw = header + "@@ -1 +1 @@\n-<svg/>\n+<svg></svg>\n";
+  const full = { raw, partial: false };
+  const file = diffItem(full, false)!.fileDiff;
+  expect(svgImages("icon.svg", full, file)?.before).toStartWith("data:image/svg+xml");
+  expect(svgImages("icon.svg", { ...full, compact: true }, file)).toBeUndefined();
+  expect(svgImages("icon.svg", { ...full, sourceOnly: true }, file)).toBeUndefined();
+  expect(svgImages("icon.txt", full, file)).toBeUndefined();
+  expect(svgImages("icon.svg", full, { ...file, deletionLines: [] })).toBeUndefined();
 });
 
 test("A collapsed diff shows and expands the unchanged lines after the last block", async () => {

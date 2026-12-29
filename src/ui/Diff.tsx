@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useShortcut } from "@ui-sdk/react/shortcuts";
 import { canUseWASM, DEFAULT_CODE_VIEW_FILE_METRICS } from "@pierre/diffs";
@@ -10,15 +10,24 @@ import {
   UnfoldLessIcon,
   Cancel01Icon,
 } from "@hugeicons/core-free-icons";
-import type { Target, Status, Region, Selection, Patch } from "../model";
+import type { Target, Status, Region, Selection, Patch, Zoom } from "../model";
+import { defaultFontSize } from "../sizing";
 import { menuController } from "./ActionsMenu";
-import { diffItem } from "./diffView";
+import { diffItem, fontZoomGesture, svgImages, zoomBlocked, zoomShortcut } from "./diffView";
+import { Images, ZoomPill, type ImageZoom } from "./Images";
 import { api, message } from "./api";
 import { sidebarFocusTarget, useOperations, type Callbacks } from "./operations";
 import { FileIcon, FileTools, Tool, Problem, StateMark, type FileState } from "./controls";
 import { fileOf, leaf, parent, rev } from "./state";
 
+export type Viewer = {
+  zoom: (action: Zoom) => void;
+  svg?: { source: boolean; toggle: () => void };
+};
 type Props = {
+  fontSize: number;
+  zoomFont: (action: Zoom | number) => void;
+  setViewer: (viewer?: Viewer) => void;
   target: Target;
   status: Status;
   split: boolean;
@@ -51,12 +60,10 @@ const changeKinds: Record<string, string> = {
   UD: "Deleted by them",
 };
 const { spacing } = DEFAULT_CODE_VIEW_FILE_METRICS;
-const lineHeight = 21;
 const paddingTop = 20 - spacing;
 const options = {
   theme: "github-dark",
   preferredHighlighter: canUseWASM() ? "highlights" : "shiki-js",
-  itemMetrics: { lineHeight },
   layout: { paddingTop, paddingBottom: 50 - spacing, gap: 0 },
   searchOptions: { disableShortcuts: true },
   onPostRender(node: HTMLElement) {
@@ -64,8 +71,14 @@ const options = {
       code.tabIndex = code.closest("[data-overflow=scroll]") ? 0 : -1;
     }
   },
-  unsafeCSS: `:host { --diffs-line-height: ${lineHeight}px; }
-  [data-icon-sprite] { display: none; }
+  themeType: "dark",
+  diffIndicators: "classic",
+  disableFileHeader: true,
+  hunkSeparators: "line-info",
+  collapsedContextThreshold: 0,
+  lineDiffType: "word-alt",
+  tokenizeMaxLineLength: 5000,
+  unsafeCSS: `[data-icon-sprite] { display: none; }
   [data-diff] {
     --diffs-grid-number-column-width: calc(var(--diffs-min-number-column-width-default) + 3ch + 29px);
     --diffs-bg: #19191b;
@@ -73,10 +86,11 @@ const options = {
     --diffs-bg-buffer-override: #19191b;
     --diffs-bg-separator-override: #202b36;
   }
+  [data-separator] { line-height: normal; }
   [data-line-annotation] { z-index: 5; }
   [data-annotation-content] {
     z-index: 5;
-    translate: calc(-1 * var(--diffs-grid-number-column-width)) -${lineHeight}px;
+    translate: calc(-1 * var(--diffs-grid-number-column-width)) calc(-1 * var(--diffs-line-height));
   }
   @supports (anchor-name: ident(--row sibling-index())) {
     [data-overflow=wrap] [data-content] {
@@ -96,66 +110,15 @@ const options = {
     outline: var(--focus-ring);
     outline-offset: -2px;
   }`,
-  themeType: "dark",
-  diffIndicators: "classic",
-  disableFileHeader: true,
-  hunkSeparators: "line-info",
-  collapsedContextThreshold: 0,
-  lineDiffType: "word-alt",
-  tokenizeMaxLineLength: 5000,
 } as const;
 
 let patchVersion = 0;
 const versionPatch = (data: Patch) => ({ ...data, version: ++patchVersion });
 
-function ImagePane({ src, alt }: { src: string; alt: string }) {
-  const pane = useRef<HTMLDivElement>(null);
-  const image = useRef<HTMLImageElement>(null);
-  const [size, setSize] = useState<"small" | "fit" | "full">("small");
-  useLayoutEffect(() => {
-    const box = pane.current!;
-    const img = image.current!;
-    function measure() {
-      const fits = img.naturalWidth <= box.offsetWidth && img.naturalHeight <= box.offsetHeight;
-      setSize((current) => (fits ? "small" : current === "full" ? "full" : "fit"));
-    }
-    const observer = new ResizeObserver(measure);
-    observer.observe(box);
-    img.addEventListener("load", measure);
-    return () => {
-      observer.disconnect();
-      img.removeEventListener("load", measure);
-    };
-  }, []);
-  const full = size === "full";
-  return (
-    <div className="image-pane" ref={pane}>
-      <button
-        type="button"
-        disabled={size === "small"}
-        aria-label={size === "small" ? alt : alt + (full ? ", fit to pane" : ", show actual size")}
-        aria-pressed={full}
-        onClick={(event) => {
-          setSize(full ? "fit" : "full");
-          if (full || event.detail === 0) return;
-          const img = image.current!;
-          const box = pane.current!;
-          const bounds = img.getBoundingClientRect();
-          const paneBounds = box.getBoundingClientRect();
-          const x = ((event.clientX - bounds.left) / bounds.width) * img.naturalWidth;
-          const y = ((event.clientY - bounds.top) / bounds.height) * img.naturalHeight;
-          const left = x - (event.clientX - paneBounds.left);
-          const top = y - (event.clientY - paneBounds.top);
-          requestAnimationFrame(() => box.scrollTo(left, top));
-        }}
-      >
-        <img ref={image} src={src} alt={alt} draggable={false} />
-      </button>
-    </div>
-  );
-}
-
 export function DiffPane({
+  fontSize,
+  zoomFont,
+  setViewer,
   target,
   status,
   split,
@@ -167,6 +130,12 @@ export function DiffPane({
   callbacks,
 }: Props) {
   const { root, side, file } = target;
+  const lineHeight = Math.max(19, Math.round((fontSize * 21) / defaultFontSize));
+  const itemMetrics = useMemo(() => ({ lineHeight }), [lineHeight]);
+  const style = {
+    "--diffs-font-size": `${fontSize}px`,
+    "--diffs-line-height": `${lineHeight}px`,
+  } as CSSProperties;
   const actions = useOperations(root, status, callbacks);
   const stage = side === "changes";
   const patch = useQuery({
@@ -198,7 +167,75 @@ export function DiffPane({
   }, [data, collapsed]);
   const items = parsed?.items;
   const detail = items?.[0]?.fileDiff;
-  const ready = !!detail;
+  const [source, setSource] = useState(false);
+  const [pulse, setPulse] = useState(0);
+  const imageZoom = useRef<ImageZoom>(null);
+  const viewer = useRef<HTMLDivElement>(null);
+  const failed = !!data && failedPreview === data.version;
+  const svg = useMemo(
+    () => (data && detail && !failed ? svgImages(file.path, data, detail) : undefined),
+    [data, detail, failed, file.path],
+  );
+  const images = !failed && (data?.images ?? (!source && svg));
+  const ready = !!detail && !images;
+  const media = !!images;
+  const canToggle = !!svg;
+  const zoom = useMemo(() => {
+    const font = fontZoomGesture();
+    return (input: Zoom | WheelEvent) => {
+      if (media) return imageZoom.current?.(input);
+      if (!ready) return;
+      const action = font(input);
+      if (!action) return;
+      zoomFont(action);
+      setPulse((n) => n + 1);
+    };
+  }, [media, ready, zoomFont]);
+
+  useLayoutEffect(() => {
+    if (!media && !ready) return;
+    const pane = viewer.current!;
+    setViewer({
+      zoom,
+      svg: canToggle
+        ? {
+            source,
+            toggle: () => {
+              setSource((value) => !value);
+              setPulse(0);
+            },
+          }
+        : undefined,
+    });
+    function key(event: KeyboardEvent) {
+      const action = zoomShortcut(event);
+      if (!action || zoomBlocked()) return;
+      event.preventDefault();
+      zoom(action);
+    }
+    function wheel(event: WheelEvent) {
+      if (
+        !event.metaKey ||
+        event.altKey ||
+        event.ctrlKey ||
+        !event.cancelable ||
+        event.defaultPrevented ||
+        !event.deltaY ||
+        Math.abs(event.deltaX) > Math.abs(event.deltaY) ||
+        zoomBlocked(event)
+      )
+        return;
+      if (!media) event.preventDefault();
+      zoom(event);
+    }
+    window.addEventListener("keydown", key);
+    pane.addEventListener("wheel", wheel, { passive: false, capture: true });
+    return () => {
+      setViewer(undefined);
+      window.removeEventListener("keydown", key);
+      pane.removeEventListener("wheel", wheel, true);
+    };
+  }, [media, ready, canToggle, source, setViewer, zoom]);
   useLayoutEffect(() => {
     const pane = container.current;
     if (!ready || !pane) return;
@@ -240,8 +277,14 @@ export function DiffPane({
           title={canSwitch ? `${stateTitle} · ${switchLabel}` : stateTitle}
           onClick={canSwitch ? (event) => switchSide(other, event.detail === 0) : undefined}
         />
+        <Tool
+          className="electrobun-webkit-app-region-no-drag"
+          icon={Cancel01Icon}
+          label="Close diff"
+          onClick={close}
+        />
         <div className="header-tools electrobun-webkit-app-region-no-drag">
-          {detail && (
+          {ready && (
             <>
               <span className="stats">
                 <b>+{detail.hunks.reduce((sum, h) => sum + h.additionLines, 0)}</b>
@@ -257,67 +300,76 @@ export function DiffPane({
             </>
           )}
           <FileTools actions={{ ...actions, busy: blocked }} target={target} header />
-          <Tool className="ml-1.5" icon={Cancel01Icon} label="Close diff" onClick={close} />
         </div>
       </header>
       {(detail || data?.images) && data?.note && <p className="hint">{data.note}</p>}
-      {patch.error ? (
-        <Problem text={patch.error.message} />
-      ) : parsed?.error ? (
-        <Problem text={parsed.error} />
-      ) : data?.images && data.version === failedPreview ? (
-        <div className="diff-note">Binary file.</div>
-      ) : data?.images ? (
-        <div
-          key={data.version}
-          className="flex min-h-0 flex-1 gap-4 p-4"
-          onErrorCapture={() => setFailedPreview(data.version)}
-        >
-          {data.images.before && (
-            <ImagePane src={data.images.before} alt={"Before, " + (file.oldPath ?? file.path)} />
-          )}
-          {data.images.after && <ImagePane src={data.images.after} alt={"After, " + file.path} />}
-        </div>
-      ) : !items ? (
-        <div className="diff-note">
-          {patch.isPending ? "Loading diff…" : data?.note || "No textual differences."}
-        </div>
-      ) : (
-        <CodeView<Region>
-          className="diff-scroll"
-          ref={codeView}
-          containerRef={container}
-          onScroll={(top) => {
-            position.current = top;
-          }}
-          items={items}
-          options={{
-            ...options,
-            diffStyle: split ? "split" : "unified",
-            overflow: wrap ? "wrap" : "scroll",
-          }}
-          renderAnnotation={(...[{ metadata }]) => (
-            <Tool
-              size={14}
-              className="region"
-              disabled={blocked}
-              label={stage ? "Stage block" : "Unstage block"}
-              icon={stage ? Add01Icon : MinusSignIcon}
-              onClick={(event) => {
-                if (!data || blocked) return;
-                returnToCode.current = event.detail === 0;
-                actions.run({
-                  kind: "region",
-                  target,
-                  revision: rev(status),
-                  region: metadata,
-                  raw: data.raw,
-                });
-              }}
-            />
-          )}
-        />
+      {failed && detail && (
+        <p className="hint" role="status">
+          Could not preview SVG. Showing source.
+        </p>
       )}
+      <div className="viewer" ref={viewer}>
+        {patch.error ? (
+          <Problem text={patch.error.message} />
+        ) : parsed?.error ? (
+          <Problem text={parsed.error} />
+        ) : data?.images && failed ? (
+          <div className="diff-note">Could not preview this image.</div>
+        ) : images && data ? (
+          <Images
+            key={data.version}
+            images={images}
+            path={file.path}
+            oldPath={file.oldPath}
+            zoom={imageZoom}
+            onError={() => setFailedPreview(data.version)}
+          />
+        ) : !items ? (
+          <div className="diff-note">
+            {patch.isPending ? "Loading diff…" : data?.note || "No textual differences."}
+          </div>
+        ) : (
+          <CodeView<Region>
+            className="diff-scroll"
+            style={style}
+            ref={codeView}
+            containerRef={container}
+            onScroll={(top) => {
+              position.current = top;
+            }}
+            items={items}
+            options={{
+              ...options,
+              itemMetrics,
+              diffStyle: split ? "split" : "unified",
+              overflow: wrap ? "wrap" : "scroll",
+            }}
+            renderAnnotation={(...[{ metadata }]) => (
+              <Tool
+                size={14}
+                className="region"
+                disabled={blocked}
+                label={stage ? "Stage block" : "Unstage block"}
+                icon={stage ? Add01Icon : MinusSignIcon}
+                onClick={(event) => {
+                  if (!data || blocked) return;
+                  returnToCode.current = event.detail === 0;
+                  actions.run({
+                    kind: "region",
+                    target,
+                    revision: rev(status),
+                    region: metadata,
+                    raw: data.raw,
+                  });
+                }}
+              />
+            )}
+          />
+        )}
+        {ready && (
+          <ZoomPill pulse={pulse} value={fontSize + " px"} reset="Reset" onReset={() => zoom("resetZoom")} />
+        )}
+      </div>
     </>
   );
 }

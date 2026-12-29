@@ -1,6 +1,115 @@
 import { test, expect } from "bun:test";
 import { afterEdit, changeTree, layout, parentLabels } from "../src/ui/state";
+import {
+  displayScale,
+  fontZoomGesture,
+  imageScale,
+  initialImageView,
+  zoomImage,
+  zoomShortcut,
+  type Scale,
+} from "../src/ui/diffView";
+import { diffFontSize } from "../src/sizing";
 import type { Selection, Status } from "../src/model";
+
+test("Code zoom follows total pixel movement across wheel events", () => {
+  function size(...deltas: number[]) {
+    const gesture = fontZoomGesture();
+    return deltas.reduce(
+      (size, deltaY, timeStamp) => diffFontSize(size, gesture({ deltaY, timeStamp, deltaMode: 0 })),
+      12.5,
+    );
+  }
+  expect(size(-48)).toBe(13.5);
+  expect(size(-24, -24)).toBe(13.5);
+  expect(size(-60)).toBe(14.5);
+  expect(size(...Array(7).fill(-60 / 7))).toBe(14.5);
+  expect(size(-120)).toBe(15.5);
+  expect(size(-40, -40, -40)).toBe(15.5);
+  expect(size(...Array(8).fill(-40))).toBe(20.5);
+  expect(size(-500)).toBe(15.5);
+});
+
+test("Commands, pauses and direction changes start a fresh code zoom gesture", () => {
+  const gesture = fontZoomGesture();
+  const wheel = (deltaY: number, timeStamp: number, deltaMode = 0) =>
+    gesture({ deltaY, timeStamp, deltaMode });
+  expect(wheel(15, 0)).toBe(0);
+  expect(gesture("resetZoom")).toBe("resetZoom");
+  expect(wheel(15, 10)).toBe(0);
+  expect(wheel(15, 300)).toBe(0);
+  expect(wheel(-24, 310)).toBe(1);
+  expect(wheel(3, 320, 1)).toBe(-1);
+});
+
+test("Image zoom starts at Fit, skips smaller levels and stops at both ends", () => {
+  let scale: Scale = "fit";
+  const steps = [];
+  for (let n = 0; n < 13; n++) {
+    scale = imageScale("zoomIn", scale, 0.18, 2048);
+    steps.push(scale);
+  }
+  expect(steps).toEqual([0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 16]);
+  expect(imageScale("zoomIn", "fit", 1, 16)).toBe(1.5);
+  expect(imageScale("zoomIn", "fit", 0.55, 1024)).toBe(0.75);
+  expect(imageScale("zoomOut", 0.75, 0.55, 1024)).toBe("fit");
+  expect(imageScale("zoomOut", "fit", 0.55, 1024)).toBe("fit");
+  expect(imageScale("resetZoom", 4, 0.55, 1024)).toBe("fit");
+  expect(imageScale("zoomIn", 8, 0.1, 4096)).toBe(8);
+  expect(displayScale(16, 0.1, 4096)).toBe(8);
+  expect(displayScale(0.25, 0.7, 1024)).toBe(0.7);
+});
+
+test("Equal images zoom independently and commands follow the last active side", () => {
+  const box = { fit: 0.5, longest: 1024 };
+  let view = initialImageView({ before: "same", after: "same" });
+  view = zoomImage(view, "zoomIn", box);
+  expect(view).toMatchObject({ active: "after", before: "fit", after: 0.75 });
+  view = zoomImage(view, -15, box, "before");
+  expect(view.before).toBeCloseTo(0.5 * 2 ** (15 / 300), 10);
+  expect(zoomImage(view, 15, box).before).toBe("fit");
+  view = zoomImage(view, -285, box);
+  expect(view.before).toBeCloseTo(1, 10);
+  const smaller = zoomImage(view, "zoomOut", box);
+  expect(smaller.before).toBe(0.75);
+  expect(zoomImage(smaller, "zoomOut", box).before).toBe("fit");
+  expect(zoomImage(view, "resetZoom", box)).toMatchObject({ active: "before", before: "fit", after: 0.75 });
+
+  const fitted = zoomImage(view, "resetZoom", box, "after");
+  expect(fitted).toMatchObject({ active: "after", before: view.before, after: "fit" });
+  expect(fitted.pulse.before).toBe(view.pulse.before);
+  expect(fitted.pulse.after).not.toBe(view.pulse.after);
+});
+
+test("Pixel wheel zoom stops at Fit, 16× or 32768 pixels on the longest edge", () => {
+  const box = { fit: 0.5, longest: 1024 };
+  const view = initialImageView({ after: "added" });
+  const large = zoomImage(view, -3000, box);
+  expect(large.after).toBe(16);
+  expect(zoomImage(large, 3000, box).after).toBe("fit");
+  expect(zoomImage(view, -3000, { ...box, longest: 5000 }).after).toBe(6.5536);
+});
+
+test("The first key after a wheel gesture moves past the current zoom level", () => {
+  let scale: Scale = 0.25;
+  for (let i = 0; i < 30; i++) scale = imageScale(-10, scale, 0.125, 4096);
+  expect(scale).toBeCloseTo(0.5, 10);
+  expect(imageScale("zoomOut", scale, 0.125, 4096)).toBe(0.25);
+  expect(imageScale("zoomIn", scale, 0.125, 4096)).toBe(0.75);
+});
+
+test("Zoom keys accept Command with plus, equals, minus or zero and leave typing alone", () => {
+  const key = (key: string, extra?: Partial<KeyboardEvent>) =>
+    zoomShortcut({ metaKey: true, key, ...extra } as KeyboardEvent);
+  expect(key("=")).toBe("zoomIn");
+  expect(key("+", { shiftKey: true })).toBe("zoomIn");
+  expect(key("-", { code: "NumpadSubtract" })).toBe("zoomOut");
+  expect(key("0")).toBe("resetZoom");
+  expect(key("0", { metaKey: false })).toBeUndefined();
+  expect(key("-", { altKey: true })).toBeUndefined();
+  expect(key("=", { isComposing: true })).toBeUndefined();
+  expect(key("=", { defaultPrevented: true })).toBeUndefined();
+});
 
 function snapshot(changes: string, staged: string): Status {
   const list = (text: string) => [...text].map((path) => ({ path, code: "M" }));

@@ -7,7 +7,7 @@ import { discard } from "./discard";
 import { labels } from "./labels";
 import { installedApps, open } from "./open";
 import { findRoot, loadWorkspace, saveWorkspace, observe } from "./workspace";
-import { clampSidebar, windowMinHeight, windowMinWidth } from "./sizing";
+import { clampSidebar, diffFontSize, windowMinHeight, windowMinWidth } from "./sizing";
 import type { Bridge, Action, Update, Workspace, Command } from "./model";
 
 // Finder does not load the shell profile used by Git hooks.
@@ -85,6 +85,10 @@ function menu() {
         { type: "separator" },
         { label: labels.wrap, checked: view.wrap_lines, action: "wrap_lines" },
         { label: labels.split, checked: view.split_diff, action: "split_diff" },
+        { type: "separator" },
+        { label: labels.zoomIn, action: "zoomIn", accelerator: "Command+Plus" },
+        { label: labels.zoomOut, action: "zoomOut", accelerator: "Command+-" },
+        { label: labels.resetZoom, action: "resetZoom", accelerator: "Command+0" },
       ],
     },
     {
@@ -113,6 +117,7 @@ async function write<T>(keys: (string | symbol)[], run: () => Promise<T>) {
 async function changeWorkspace(update: Update) {
   if (workspace.error) throw Error(workspace.error);
   const next: Workspace = { ...workspace };
+  let removed: string[] = [];
   if ("add" in update) {
     const paths = await Utils.openFileDialog({
       canChooseDirectory: true,
@@ -138,15 +143,19 @@ async function changeWorkspace(update: Update) {
       });
     next.repos = [...roots];
   } else if ("remove" in update) {
-    const targets = new Set(update.remove);
+    removed = update.remove;
+    const targets = new Set(removed);
     next.repos = next.repos.filter((r) => !targets.has(r));
   } else if ("toggle" in update) {
     next.view = { ...next.view, [update.toggle]: !next.view[update.toggle] };
+  } else if ("fontSize" in update) {
+    next.fontSize = diffFontSize(update.fontSize);
+    if (next.fontSize === workspace.fontSize) return workspace;
   } else if (Number.isFinite(update.width)) next.width = clampSidebar(update.width);
   await saveWorkspace(next);
   workspace = next;
-  for (const root of watchers.keys()) if (!next.repos.includes(root)) stopWatching(root);
-  menu();
+  for (const root of removed) stopWatching(root);
+  if ("toggle" in update && update.toggle !== "collapse_unchanged") menu();
   return workspace;
 }
 
@@ -248,6 +257,6 @@ const window = new BrowserWindow({
   },
 });
 const native = dlopen(import.meta.dir + "/window.dylib", {
-  setWindowMinimum: { args: ["ptr", "double", "double"], returns: "void" },
+  configureWindow: { args: ["ptr", "double", "double"], returns: "void" },
 });
-native.symbols.setWindowMinimum(window.ptr, windowMinWidth, windowMinHeight);
+native.symbols.configureWindow(window.ptr, windowMinWidth, windowMinHeight);

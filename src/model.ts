@@ -22,6 +22,7 @@ export type Patch = {
   note?: string;
   partial: boolean;
   compact?: boolean;
+  sourceOnly?: boolean;
   images?: { before?: string; after?: string };
 };
 export type Region = {
@@ -80,6 +81,7 @@ export type Workspace = {
   repos: string[];
   view: View;
   width?: number;
+  fontSize?: number;
   error?: string;
 };
 export type InstalledApp = "Zed" | "VS Code" | "Rex";
@@ -88,8 +90,10 @@ export type OpenTarget =
   | { root: string; path?: string; app: InstalledApp | "Finder" | "Terminal"; group?: never }
   | { root: string; app: Terminal; group: true; path?: never };
 export type Fold = "all" | "unstaged" | "none";
-export type Command = Fold | "add" | "refresh" | Exclude<keyof View, "collapse_unchanged"> | "quit";
-export type Update = { add: true } | { remove: string[] } | { toggle: keyof View } | { width: number };
+export type Zoom = "zoomIn" | "zoomOut" | "resetZoom";
+export type Command = Fold | Zoom | "add" | "refresh" | Exclude<keyof View, "collapse_unchanged"> | "quit";
+export type Update =
+  { add: true } | { remove: string[] } | { toggle: keyof View } | { width: number } | { fontSize: number };
 export type Discard = { kind: "discard"; target: Target; revision: Revision };
 export type Action = Edit | Discard;
 export type Bridge = {
