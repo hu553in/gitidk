@@ -1,11 +1,13 @@
-import type { ElectrobunConfig } from "electrobun";
+import type { ElectrobunConfig } from 'electrobun';
+
+import { version } from './package.json';
 
 export default {
-  app: { name: "GitIDK", identifier: "com.hu553in.gitidk", version: "0.1.0" },
+  app: { name: 'GitIDK', identifier: 'com.hu553in.gitidk', version },
   build: {
-    bun: { entrypoint: "src/main.ts" },
-    copy: { dist: "views/main", ".hutch/window.dylib": "bun/window.dylib" },
-    mac: { bundleMode: "expanded", createDmg: false },
+    bun: { entrypoint: 'src/main.ts' },
+    copy: { LICENSE: 'LICENSE', dist: 'views/main', '.hutch/window.dylib': 'bun/window.dylib' },
+    mac: { bundleMode: 'expanded', createDmg: false },
   },
-  runtime: { exitOnLastWindowClosed: true, rpcTransport: "native" },
+  runtime: { exitOnLastWindowClosed: true, rpcTransport: 'native' },
 } satisfies ElectrobunConfig;

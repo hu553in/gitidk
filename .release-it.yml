@@ -1,0 +1,8 @@
+git:
+  requireBranch: main
+  tagName: 'v${version}'
+  tagAnnotation: 'v${version}'
+  commitMessage: 'chore(release): v${version}'
+
+npm:
+  publish: false

@@ -1,46 +1,52 @@
-import { lstatSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
-import type { Change, Revision, Status } from "./model";
+import { lstatSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+import type { Change, Revision, Status } from './model';
 
 const inherited = [
-  "DIR",
-  "WORK_TREE",
-  "INDEX_FILE",
-  "COMMON_DIR",
-  "OBJECT_DIRECTORY",
-  "ALTERNATE_OBJECT_DIRECTORIES",
-  "PREFIX",
-  "SUPER_PREFIX",
-  "NAMESPACE",
-  "ASKPASS",
-  "GLOB_PATHSPECS",
-  "NOGLOB_PATHSPECS",
-  "ICASE_PATHSPECS",
+  'DIR',
+  'WORK_TREE',
+  'INDEX_FILE',
+  'COMMON_DIR',
+  'OBJECT_DIRECTORY',
+  'ALTERNATE_OBJECT_DIRECTORIES',
+  'PREFIX',
+  'SUPER_PREFIX',
+  'NAMESPACE',
+  'ASKPASS',
+  'GLOB_PATHSPECS',
+  'NOGLOB_PATHSPECS',
+  'ICASE_PATHSPECS',
 ];
-const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 export const maxPatch = 5 * 1024 * 1024;
 
 export async function run(
   root: string,
   args: string[],
-  options: { input?: string; allowOne?: boolean; maxBytes?: number; locale?: string } = {},
+  options: {
+    input?: string | undefined;
+    allowOne?: boolean;
+    maxBytes?: number;
+    locale?: string;
+  } = {}
 ) {
   const env = { ...process.env };
-  for (const key of inherited) delete env["GIT_" + key];
-  delete env.SSH_ASKPASS;
-  const child = Bun.spawn(["git", ...args], {
+  for (const key of inherited) delete env['GIT_' + key];
+  delete env['SSH_ASKPASS'];
+  const child = Bun.spawn(['git', ...args], {
     cwd: root,
     env: {
       ...env,
-      GIT_LITERAL_PATHSPECS: "1",
-      GIT_TERMINAL_PROMPT: "0",
-      SSH_ASKPASS_REQUIRE: "never",
-      GCM_INTERACTIVE: "never",
-      LC_ALL: options.locale ?? "C",
+      GIT_LITERAL_PATHSPECS: '1',
+      GIT_TERMINAL_PROMPT: '0',
+      SSH_ASKPASS_REQUIRE: 'never',
+      GCM_INTERACTIVE: 'never',
+      LC_ALL: options.locale ?? 'C',
     },
-    stdin: options.input === undefined ? "ignore" : Buffer.from(options.input),
-    stdout: "pipe",
-    stderr: "pipe",
+    stdin: options.input === undefined ? 'ignore' : Buffer.from(options.input),
+    stdout: 'pipe',
+    stderr: 'pipe',
   });
   const error = new Response(child.stderr).text();
   const chunks: Uint8Array[] = [];
@@ -57,7 +63,7 @@ export async function run(
   const [code, err] = await Promise.all([child.exited, error]);
   const bytes = Buffer.concat(chunks, size);
   if (code !== 0 && !(options.allowOne && code === 1))
-    throw Error(err.trim() || bytes.toString().trim() || "Git exited with code " + code);
+    throw new Error(err.trim() || bytes.toString().trim() || 'Git exited with code ' + code);
   return bytes;
 }
 
@@ -69,112 +75,125 @@ export function decodeGit(result: Uint8Array) {
   try {
     return utf8.decode(result);
   } catch {
-    throw Error("Git returned a non-UTF-8 name or value. Check this repository in the terminal.");
+    throw new Error(
+      'Git returned a non-UTF-8 name or value. Check this repository in the terminal.'
+    );
   }
 }
 
 export async function configValues(root: string, key: string) {
-  const raw = await run(root, ["config", "--get-all", "-z", "--", key], { allowOne: true });
-  return raw!.toString().split("\0").slice(0, -1);
+  const raw = await run(root, ['config', '--get-all', '-z', '--', key], { allowOne: true });
+  return raw!.toString().split('\0').slice(0, -1);
 }
 
 export function checkPath(path: string) {
-  if (path.endsWith("/")) throw Error("Open the nested Git repository separately.");
-  if (path.includes("\0") || path.split("/").some((part) => !part || part === "." || part === ".."))
-    throw Error("Invalid Git path");
+  if (path.endsWith('/')) throw new Error('Open the nested Git repository separately.');
+  if (path.includes('\0') || path.split('/').some(part => !part || part === '.' || part === '..'))
+    throw new Error('Invalid Git path');
 }
 
 export function checkDirectory(path: string) {
   for (let dir = path; dir !== dirname(dir); dir = dirname(dir)) {
     if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory())
-      throw Error("Choose an existing folder without symbolic links.");
+      throw new Error('Choose an existing folder without symbolic links.');
   }
 }
 
 export async function checkRoot(root: string) {
-  const top = (await git(root, ["rev-parse", "--show-toplevel"])).replace(/\n$/, "");
+  const top = (await git(root, ['rev-parse', '--show-toplevel'])).replace(/\n$/u, '');
   if (!top || realpathSync(top) !== realpathSync(root))
-    throw Error("The repository root changed. Remove it from the list, then add it again.");
+    throw new Error('The repository root changed. Remove it from the list, then add it again.');
 }
 
 export async function reviewed(root: string, revision: Revision, checkUpstream = false) {
   await checkRoot(root);
   const s = await status(root);
   if (s.head !== revision.head || s.branch !== revision.branch)
-    throw Error("Repository revision changed. Review the current branch.");
+    throw new Error('Repository revision changed. Review the current branch.');
   if (checkUpstream && s.upstream !== revision.upstream)
-    throw Error("The upstream changed. Review the current branch.");
+    throw new Error('The upstream changed. Review the current branch.');
   return s;
 }
 
 export async function status(root: string): Promise<Status> {
   // Avoid falling back to an enclosing checkout when a folder loses its .git.
-  if (!lstatSync(join(root, ".git"), { throwIfNoEntry: false }))
-    throw Error("No Git working tree at " + root);
+  if (!lstatSync(join(root, '.git'), { throwIfNoEntry: false }))
+    throw new Error('No Git working tree at ' + root);
   const raw = await git(root, [
-    "--no-optional-locks",
-    "status",
-    "--porcelain=v2",
-    "--branch",
-    "-z",
-    "-uall",
-    "--renames",
+    '--no-optional-locks',
+    '--no-lazy-fetch',
+    'status',
+    '--porcelain=v2',
+    '--branch',
+    '-z',
+    '-uall',
+    '--renames',
   ]);
-  const s: Status = { branch: "", head: "", staged: [], changes: [], ahead: 0, behind: 0 };
-  const records = raw.split("\0");
+  const s: Status = { branch: '', head: '', staged: [], changes: [], ahead: 0, behind: 0 };
+  const records = raw.split('\0');
   for (let i = 0; i < records.length; i++) {
     const row = records[i];
-    if (!row || row.startsWith("! ")) continue;
-    if (row.startsWith("# ")) {
-      const [, key, value, behind] = row.split(" ");
+    if (!row || row.startsWith('! ')) continue;
+    if (row.startsWith('# ')) {
+      const [, key, value, behind] = row.split(' ');
+      if (!key || value === undefined) continue;
       switch (key) {
-        case "branch.oid":
+        case 'branch.oid':
           s.head = value;
           break;
-        case "branch.head":
+        case 'branch.head':
           s.branch = value;
           break;
-        case "branch.upstream":
+        case 'branch.upstream':
           s.upstream = value;
           break;
-        case "branch.ab":
+        case 'branch.ab':
           s.ahead = Number(value);
           s.behind = -Number(behind);
           break;
       }
       continue;
     }
-    if (row.startsWith("? ")) {
-      s.changes.push({ path: row.slice(2), code: "?" });
+    if (row.startsWith('? ')) {
+      s.changes.push({ path: row.slice(2), code: '?' });
       continue;
     }
     // Porcelain v2 puts a fixed number of fields before the verbatim path.
-    const count = row[0] === "1" ? 8 : row[0] === "2" ? 9 : row[0] === "u" ? 10 : 0;
-    const fields = row.split(" ", count);
+    const count = row[0] === '1' ? 8 : row[0] === '2' ? 9 : row[0] === 'u' ? 10 : 0;
+    const fields = row.split(' ', count);
     const [tag, xy, sub] = fields;
-    const path = row.slice(fields.join(" ").length + 1);
-    if (!count || !path || xy?.length !== 2 || fields.length !== count)
-      throw Error("Invalid git status record");
+    const path = row.slice(fields.join(' ').length + 1);
+    if (!count || !path || !sub || xy?.length !== 2 || fields.length !== count)
+      throw new Error('Invalid git status record');
     const file: Change = { path, code: xy };
-    if (sub.startsWith("S")) file.submodule = true;
-    if (tag === "u") {
+    if (sub.startsWith('S')) file.submodule = true;
+    if (tag === 'u') {
       s.changes.push({ ...file, conflict: true });
       continue;
     }
-    const oldPath = tag === "2" ? records[++i] : undefined;
-    if (tag === "2" && !oldPath) throw Error("Missing source of rename");
-    if (xy[0] !== ".") {
-      const staged = { ...file, code: xy[0], index: fields[4] + ":" + fields[7] };
-      if (oldPath && "RC".includes(xy[0])) staged.oldPath = oldPath;
+    const oldPath = tag === '2' ? records[++i] : undefined;
+    if (tag === '2' && !oldPath) throw new Error('Missing source of rename');
+    const indexCode = xy.charAt(0);
+    const worktreeCode = xy.charAt(1);
+    const index = fields[4] + ':' + fields[7];
+    if (indexCode !== '.') {
+      const staged = { ...file, code: indexCode, index };
+      if (oldPath && 'RC'.includes(staged.code)) staged.oldPath = oldPath;
       s.staged.push(staged);
     }
-    if (xy[1] !== ".") {
-      const change = { ...file, code: xy[1], index: fields[4] + ":" + fields[7] };
-      if (oldPath && "RC".includes(xy[1])) change.oldPath = oldPath;
-      if (file.submodule && sub[1] !== "C" && xy[1] === "M") change.dirtyOnly = true;
+    if (worktreeCode !== '.') {
+      const change = { ...file, code: worktreeCode, index };
+      if (oldPath && 'RC'.includes(change.code)) change.oldPath = oldPath;
+      if (file.submodule && sub[1] !== 'C' && worktreeCode === 'M') change.dirtyOnly = true;
       s.changes.push(change);
     }
   }
-  if (!s.branch || !s.head) throw Error("Missing branch information in git status");
+  if (!s.branch || !s.head) throw new Error('Missing branch information in git status');
+  if (s.branch === '(detached)') {
+    const ref = await run(root, ['symbolic-ref', '-q', 'HEAD'], { allowOne: true });
+    if (!ref || ref.length === 0) s.branch = null;
+    else if (ref.toString() !== 'refs/heads/(detached)\n')
+      throw new Error('The current branch changed.');
+  }
   return s;
 }

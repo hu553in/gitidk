@@ -1,50 +1,52 @@
-import { memo } from "react";
-import { useQuery } from "@tanstack/react-query";
 import {
-  createMenuController,
-  MenuContent,
-  MenuItem,
-  MenuSeparator,
-  MenuTrigger,
-  MenuSub,
-  MenuSubContent,
-  MenuSubTrigger,
-} from "@ui-sdk/react/menu";
-import {
+  Add01Icon,
   AppleFinderIcon,
   ArrowRight01Icon,
   CloudDownloadIcon,
   CodeIcon,
   Copy01Icon,
   Download01Icon,
+  Edit02Icon,
   FolderRemoveIcon,
   GitCommitIcon,
   HistoryIcon,
-  Edit02Icon,
-  Undo02Icon,
-  Upload01Icon,
-  Add01Icon,
   MoreHorizontalIcon,
   RefreshIcon,
   TerminalIcon,
+  Undo02Icon,
+  Upload01Icon,
   VisualStudioCodeIcon,
-} from "@hugeicons/core-free-icons";
-import { trackedDiscardCandidate, type OpenTarget, type Status, type Terminal } from "../model";
-import { labels } from "../labels";
-import { api, message, refresh, send } from "./api";
-import { Icon, type Glyph } from "./controls";
-import { useOperations, type Callbacks } from "./operations";
-import { batchBlocked, leaf, parent, rev } from "./state";
-import type { RepositoryDialog } from "./HistoryDialog";
+} from '@hugeicons/core-free-icons';
+import { useQuery } from '@tanstack/react-query';
+import {
+  createMenuController,
+  MenuContent,
+  MenuItem,
+  MenuSeparator,
+  MenuSub,
+  MenuSubContent,
+  MenuSubTrigger,
+  MenuTrigger,
+} from '@ui-sdk/react/menu';
+import { memo } from 'react';
+
+import { labels } from '../labels';
+import { type OpenTarget, type Status, type Terminal, trackedDiscardCandidate } from '../model';
+import { api, message, refresh, send } from './api';
+import { type Glyph, Icon } from './controls';
+import type { RepositoryDialog } from './HistoryDialog';
+import { type Callbacks, useOperations } from './operations';
+import { batchBlocked, leaf, parent, rev } from './state';
 
 type Subject = { group: string } | { root: string; path?: string; folder?: true };
 
 export const menuController = createMenuController<Subject>();
 
-export const More = memo(function More(target: Subject) {
-  const label = "More actions for " + ("group" in target ? target.group : target.path || leaf(target.root));
+export const More = memo(function MoreActions(target: Subject) {
+  const label =
+    'More actions for ' + ('group' in target ? target.group : target.path || leaf(target.root));
   return (
-    <MenuTrigger className="tool" payload={target} title={label} aria-label={label}>
+    <MenuTrigger className='tool' payload={target} title={label} aria-label={label}>
       <Icon icon={MoreHorizontalIcon} />
     </MenuTrigger>
   );
@@ -54,7 +56,7 @@ function CopyMenu({
   icon,
   label,
   options,
-  disabled,
+  disabled = false,
 }: {
   icon: Glyph;
   label: string;
@@ -65,10 +67,10 @@ function CopyMenu({
     <MenuSub>
       <MenuSubTrigger disabled={disabled}>
         <Icon icon={icon} />
-        <span className="flex-1">{label}</span>
+        <span className='flex-1'>{label}</span>
         <Icon icon={ArrowRight01Icon} size={14} />
       </MenuSubTrigger>
-      <MenuSubContent className="actions-menu">
+      <MenuSubContent className='actions-menu'>
         {options.map(([name, copy]) => (
           <MenuItem key={name} onSelect={copy}>
             {name}
@@ -89,11 +91,14 @@ type Props = {
 };
 
 export function ActionsMenu({ repos, statusFor, remove, notify, callbacks, show }: Props) {
-  const { data: apps = [] } = useQuery({ queryKey: ["installedApps"], queryFn: () => api.installedApps() });
-  const editors = apps.filter((name) => name !== "Rex");
-  const terminals: Terminal[] = apps.includes("Rex") ? ["Terminal", "Rex"] : ["Terminal"];
+  const { data: apps = [] } = useQuery({
+    queryKey: ['installedApps'],
+    queryFn: () => api.installedApps(),
+  });
+  const editors = apps.filter(name => name !== 'Rex');
+  const terminals: Terminal[] = apps.includes('Rex') ? ['Terminal', 'Rex'] : ['Terminal'];
   function terminalItems(open: (app: Terminal) => void) {
-    return terminals.map((app) => (
+    return terminals.map(app => (
       <MenuItem key={app} onSelect={() => open(app)}>
         <Icon icon={TerminalIcon} />
         Open in {app}
@@ -101,14 +106,15 @@ export function ActionsMenu({ repos, statusFor, remove, notify, callbacks, show 
     ));
   }
   return (
-    <MenuContent<Subject> className="actions-menu" align="end" sideOffset={4}>
+    <MenuContent<Subject> className='actions-menu' align='end' sideOffset={4}>
       {({ payload }) => {
         if (!payload) return null;
-        if ("group" in payload) {
-          const roots = repos.filter((root) => parent(root) === payload.group);
-          if (!roots.length) return null;
+        if ('group' in payload) {
+          const roots = repos.filter(root => parent(root) === payload.group);
+          const [first] = roots;
+          if (!first) return null;
           const open = (app: Terminal) =>
-            api.open({ root: roots[0], app, group: true }).catch((e) => notify(message(e)));
+            void api.open({ root: first, app, group: true }).catch(e => notify(message(e)));
           return (
             <>
               {terminalItems(open)}
@@ -121,30 +127,35 @@ export function ActionsMenu({ repos, statusFor, remove, notify, callbacks, show 
           );
         }
         const { root, path } = payload;
-        const status = !path && statusFor(root);
+        const status = path ? undefined : statusFor(root);
         const report = (e: unknown) => callbacks.notify(root, message(e));
-        const open = (app: OpenTarget["app"]) => api.open({ root, path, app }).catch(report);
+        const open = (app: OpenTarget['app']) => void api.open({ root, path, app }).catch(report);
         const copyHash = (short: boolean) => api.copyHash({ root, short }).catch(report);
         return (
           <>
             {!path && (
               <>
-                <MenuItem title="Check local changes without fetching" onSelect={() => refresh(root)}>
+                <MenuItem
+                  title='Check local changes without fetching'
+                  onSelect={() => refresh(root)}
+                >
                   <Icon icon={RefreshIcon} />
                   {labels.refreshRepo}
                 </MenuItem>
-                {status && <GitItems root={root} status={status} callbacks={callbacks} show={show} />}
+                {status && (
+                  <GitItems root={root} status={status} callbacks={callbacks} show={show} />
+                )}
                 <MenuSeparator />
               </>
             )}
-            {editors.map((editor) => (
+            {editors.map(editor => (
               <MenuItem key={editor} onSelect={() => open(editor)}>
-                <Icon icon={editor === "VS Code" ? VisualStudioCodeIcon : CodeIcon} />
+                <Icon icon={editor === 'VS Code' ? VisualStudioCodeIcon : CodeIcon} />
                 Open in {editor}
               </MenuItem>
             ))}
             {(!path || payload.folder) && terminalItems(open)}
-            <MenuItem onSelect={() => open("Finder")}>
+            <MenuItem onSelect={() => open('Finder')}>
               <Icon icon={AppleFinderIcon} />
               Reveal in Finder
             </MenuItem>
@@ -152,14 +163,14 @@ export function ActionsMenu({ repos, statusFor, remove, notify, callbacks, show 
             {path ? (
               <CopyMenu
                 icon={Copy01Icon}
-                label="Copy path"
+                label='Copy path'
                 options={[
-                  ["Relative to repository root", () => send.copy(path)],
-                  ["Absolute", () => send.copy(root + "/" + path)],
+                  ['Relative to repository root', () => void send.copy(path)],
+                  ['Absolute', () => void send.copy(root + '/' + path)],
                 ]}
               />
             ) : (
-              <MenuItem onSelect={() => send.copy(root)}>
+              <MenuItem onSelect={() => void send.copy(root)}>
                 <Icon icon={Copy01Icon} />
                 Copy absolute path
               </MenuItem>
@@ -167,11 +178,11 @@ export function ActionsMenu({ repos, statusFor, remove, notify, callbacks, show 
             {status && (
               <CopyMenu
                 icon={GitCommitIcon}
-                label="Copy commit hash"
-                disabled={status.head === "(initial)"}
+                label='Copy commit hash'
+                disabled={status.head === '(initial)'}
                 options={[
-                  ["Short", () => copyHash(true)],
-                  ["Full", () => copyHash(false)],
+                  ['Short', () => void copyHash(true)],
+                  ['Full', () => void copyHash(false)],
                 ]}
               />
             )}
@@ -196,66 +207,76 @@ function GitItems({
   status,
   callbacks,
   show,
-}: Pick<Props, "show" | "callbacks"> & { root: string; status: Status }) {
+}: Pick<Props, 'show' | 'callbacks'> & { root: string; status: Status }) {
   const { busy, run } = useOperations(root, status, callbacks);
   const revision = rev(status);
-  const attached = status.head !== "(initial)" && status.branch !== "(detached)";
-  const tracked = status.changes.filter((f) => f.code !== "?");
+  const attached = status.head !== '(initial)' && status.branch !== null;
+  const tracked = status.changes.filter(f => f.code !== '?');
   const mixed = tracked.length > 0 && tracked.length < status.changes.length;
   const ordinary = tracked.filter(trackedDiscardCandidate);
   return (
     <>
-      <MenuItem onSelect={() => show({ root, status, mode: "history" })}>
+      <MenuItem onSelect={() => show({ root, status, mode: 'history' })}>
         <Icon icon={HistoryIcon} />
         Commit history…
       </MenuItem>
       {attached && (
         <>
-          <MenuItem disabled={busy} onSelect={() => show({ root, status, mode: "amend" })}>
+          <MenuItem disabled={busy} onSelect={() => show({ root, status, mode: 'amend' })}>
             <Icon icon={Edit02Icon} />
             Edit last commit message…
           </MenuItem>
-          <MenuItem disabled={busy} onSelect={() => run({ kind: "undo", root, revision })}>
+          <MenuItem disabled={busy} onSelect={() => run({ kind: 'undo', root, revision })}>
             <Icon icon={Undo02Icon} />
             Undo last commit…
           </MenuItem>
         </>
       )}
-      {(mixed || !!ordinary.length) && <MenuSeparator />}
+      {(mixed || ordinary.length > 0) && <MenuSeparator />}
       {mixed && (
         <MenuItem
           disabled={busy || batchBlocked(tracked)}
-          onSelect={() => run({ kind: "files", root, revision, side: "changes", all: true, files: tracked })}
+          onSelect={() =>
+            run({ kind: 'files', root, revision, side: 'changes', all: true, files: tracked })
+          }
         >
           <Icon icon={Add01Icon} />
           Stage tracked changes
         </MenuItem>
       )}
-      {!!ordinary.length && (
+      {ordinary.length > 0 && (
         <MenuItem
           destructive
           disabled={busy}
-          onSelect={() => run({ kind: "discardTracked", root, revision, files: ordinary })}
+          onSelect={() => run({ kind: 'discardTracked', root, revision, files: ordinary })}
         >
           <Icon icon={Undo02Icon} />
           Discard unstaged tracked changes…
         </MenuItem>
       )}
       <MenuSeparator />
-      <MenuItem disabled={busy} onSelect={() => run({ kind: "fetch", root, revision })}>
+      <MenuItem disabled={busy} onSelect={() => run({ kind: 'fetch', root, revision })}>
         <Icon icon={CloudDownloadIcon} />
         Fetch
       </MenuItem>
       <MenuItem
         disabled={busy || !status.upstream}
-        title={status.upstream ? "Pull from " + status.upstream + " (fast-forward only)" : labels.noUpstream}
-        onSelect={() => run({ kind: "pull", root, revision })}
+        title={
+          status.upstream
+            ? 'Pull from ' + status.upstream + ' (fast-forward only)'
+            : labels.noUpstream
+        }
+        onSelect={() => run({ kind: 'pull', root, revision })}
       >
         <Icon icon={Download01Icon} />
         Pull (fast-forward only)
       </MenuItem>
-      {attached && status.behind > 0 && status.upstream?.endsWith("/" + status.branch) && (
-        <MenuItem destructive disabled={busy} onSelect={() => show({ root, status, mode: "force" })}>
+      {attached && status.behind > 0 && status.upstream?.endsWith('/' + status.branch) && (
+        <MenuItem
+          destructive
+          disabled={busy}
+          onSelect={() => show({ root, status, mode: 'force' })}
+        >
           <Icon icon={Upload01Icon} />
           Force push (with lease)…
         </MenuItem>

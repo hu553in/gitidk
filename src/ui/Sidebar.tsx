@@ -1,51 +1,52 @@
-import { useLayoutEffect, useMemo, useRef, type MouseEvent, type ReactNode } from "react";
 import {
   Add01Icon,
-  MinusSignIcon,
-  ArrowRight01Icon,
+  Alert02Icon,
   ArrowDown01Icon,
   ArrowDown02Icon,
+  ArrowRight01Icon,
   ArrowUp02Icon,
+  Folder01Icon,
   GitBranchIcon,
+  Loading02Icon,
+  MinusSignIcon,
+  RepositoryIcon,
   Tick02Icon,
   TickDouble02Icon,
-  Folder01Icon,
   Upload01Icon,
-  RepositoryIcon,
-  Alert02Icon,
-  Loading02Icon,
-} from "@hugeicons/core-free-icons";
-import type { Change, Status, Side, Selection } from "../model";
-import { labels } from "../labels";
-import { More } from "./ActionsMenu";
+} from '@hugeicons/core-free-icons';
+import { type MouseEvent, type ReactNode, useLayoutEffect, useMemo, useRef } from 'react';
+
+import { labels } from '../labels';
+import type { Change, Selection, Side, Status } from '../model';
+import { More } from './ActionsMenu';
 import {
+  FileIcon,
   FileTools,
   Icon,
-  Tool,
-  FileIcon,
   Loading,
+  messageShortcut,
   Problem,
   StateMark,
-  messageShortcut,
+  Tool,
   useDelayed,
-} from "./controls";
-import { useOperations, useProgress, type Callbacks } from "./operations";
+} from './controls';
+import { type Callbacks, useOperations, useProgress } from './operations';
 import {
+  batchBlocked,
+  changeTree,
+  conflicted,
+  itemPath,
+  type Layout,
   leaf,
   parent,
-  itemPath,
-  singleLineLabel,
   rev,
-  conflicted,
-  batchBlocked,
-  type Layout,
-  changeTree,
+  singleLineLabel,
   type TreeEntry,
-} from "./state";
+} from './state';
 
 export function Chevron({ open }: { open: boolean }) {
   return (
-    <span className="chevron">
+    <span className='chevron'>
       <Icon size={14} icon={open ? ArrowDown01Icon : ArrowRight01Icon} />
     </span>
   );
@@ -54,10 +55,10 @@ export function Chevron({ open }: { open: boolean }) {
 type Toggle = (part: keyof Layout, event: MouseEvent) => void;
 type Props = {
   root: string;
-  parentLabel?: string;
-  status?: Status;
-  error?: string;
-  dismiss?: () => void;
+  parentLabel: string | undefined;
+  status: Status | undefined;
+  error: string | undefined;
+  dismiss: (() => void) | undefined;
   layout: Layout;
   tree: boolean;
   toggle: Toggle;
@@ -79,44 +80,53 @@ export function Repository(props: Props) {
   } = props;
   const pending = useProgress(root);
   const progress = useDelayed(!!pending) ? pending : undefined;
-  const detached = s?.branch === "(detached)";
-  const shortHead = s?.head.slice(0, 8) ?? "";
+  const detached = s?.branch === null;
+  const shortHead = s?.head.slice(0, 8) ?? '';
   const branchName = detached ? `Detached HEAD (${shortHead})` : s?.branch;
   const branchTitle = s?.upstream ? `${branchName} → ${s.upstream}` : branchName;
   return (
-    <section className="repository" data-root={root}>
-      <div className="repo-title row">
+    <section className='repository' data-root={root}>
+      <div className='repo-title row'>
         <button
-          type="button"
-          className="repo-open flex min-w-0 flex-1 items-center"
+          type='button'
+          className='repo-open flex min-w-0 flex-1 items-center'
           aria-expanded={open}
           aria-label={parentLabel ? `${leaf(root)} · ${parentLabel}` : undefined}
-          onClick={(e) => toggle("open", e)}
+          onClick={e => toggle('open', e)}
           title={root}
         >
           <Chevron open={open} />
           <Icon icon={RepositoryIcon} />
-          <span className="repo-ident">
-            <span className="truncate name">{singleLineLabel(leaf(root))}</span>
-            {parentLabel && <bdi className="repo-path truncate">{singleLineLabel(parentLabel)}</bdi>}
+          <span className='repo-ident'>
+            <span className='name truncate'>{singleLineLabel(leaf(root))}</span>
+            {parentLabel && (
+              <bdi className='repo-path truncate'>{singleLineLabel(parentLabel)}</bdi>
+            )}
           </span>
           {error && (
-            <span className="warning" role="img" title="Repository error" aria-label="Repository error">
+            <span
+              className='warning'
+              role='img'
+              title='Repository error'
+              aria-label='Repository error'
+            >
               <Icon icon={Alert02Icon} size={14} />
             </span>
           )}
         </button>
         {s && (
           <button
-            type="button"
-            className="branch"
-            aria-haspopup="dialog"
+            type='button'
+            className='branch'
+            aria-haspopup='dialog'
             onClick={() => props.showBranches(s)}
             aria-label={progress ?? `${branchName} in ${leaf(root)}. Switch or create a branch`}
             title={progress ?? `${branchTitle} · Switch or create a branch`}
           >
             <Icon icon={progress ? Loading02Icon : GitBranchIcon} size={14} spin={!!progress} />
-            <span className="truncate">{detached ? shortHead : singleLineLabel(s.branch)}</span>
+            <span className='truncate'>
+              {s.branch === null ? shortHead : singleLineLabel(s.branch)}
+            </span>
             {s.ahead > 0 && (
               <span>
                 <Icon icon={ArrowUp02Icon} size={12} />
@@ -131,21 +141,21 @@ export function Repository(props: Props) {
             )}
           </button>
         )}
-        <span className="marks">
+        <span className='marks'>
           {s && conflicted(s) ? (
-            <StateMark state="conflict" title={labels.conflicts} />
+            <StateMark state='conflict' title={labels.conflicts} />
           ) : (
-            !!s?.changes.length && <StateMark state="changes" title={labels.unstaged} />
+            s && s.changes.length > 0 && <StateMark state='changes' title={labels.unstaged} />
           )}
-          {!!s?.staged.length && <StateMark state="staged" title={labels.staged} />}
+          {s && s.staged.length > 0 && <StateMark state='staged' title={labels.staged} />}
         </span>
         <More root={root} />
       </div>
       {open && (
-        <div className="repo-body">
+        <div className='repo-body'>
           {error && <Problem text={error} onClose={props.dismiss} />}
           {s && <Content {...props} status={s} />}
-          {!s && !error && <Loading className="hint">Loading changes…</Loading>}
+          {!s && !error && <Loading className='hint'>Loading changes…</Loading>}
         </div>
       )}
     </section>
@@ -165,55 +175,55 @@ function Content({
   select,
 }: Props & { status: Status }) {
   const actions = useOperations(root, s, callbacks);
-  const detached = s.branch === "(detached)";
+  const detached = s.branch === null;
   const hasConflict = conflicted(s);
   const canCommit = !actions.busy && !!draft.trim() && s.staged.length > 0 && !hasConflict;
-  const conflictTitle = hasConflict ? "Resolve conflicts before committing" : undefined;
+  const conflictTitle = hasConflict ? 'Resolve conflicts before committing' : undefined;
   const pushBlock = detached
-    ? "Cannot push from a detached HEAD"
-    : !s.upstream
-      ? labels.noUpstream
-      : undefined;
-  const commit = () => actions.commit(draft, false, () => setDraft(""));
+    ? 'Cannot push from a detached HEAD'
+    : s.upstream
+      ? undefined
+      : labels.noUpstream;
+  const commit = () => actions.commit(draft, false, () => setDraft(''));
   return (
     <>
-      <div className="composer">
+      <div className='composer'>
         <textarea
           rows={1}
           aria-label={`Commit message for ${leaf(root)}`}
           value={draft}
           disabled={actions.busy}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
+          onChange={e => setDraft(e.target.value)}
+          onKeyDown={e => {
             if (messageShortcut(e) && canCommit) commit();
           }}
-          placeholder="Commit message"
+          placeholder='Commit message'
         />
-        <div className="commit-row grid grid-cols-3 gap-1.5">
+        <div className='commit-row grid grid-cols-3 gap-1.5'>
           <button
-            type="button"
-            className="primary"
+            type='button'
+            className='primary'
             disabled={!canCommit}
-            title={conflictTitle ?? "Commit staged changes (⌘Enter in the message field)"}
-            aria-keyshortcuts="Meta+Enter"
+            title={conflictTitle ?? 'Commit staged changes (⌘Enter in the message field)'}
+            aria-keyshortcuts='Meta+Enter'
             onClick={commit}
           >
             <Icon icon={Tick02Icon} />
             Commit
           </button>
           <button
-            type="button"
-            className="secondary"
+            type='button'
+            className='secondary'
             disabled={!canCommit || !!pushBlock}
             title={conflictTitle ?? pushBlock ?? `Commit and push to ${s.upstream}`}
-            onClick={() => actions.commit(draft, true, () => setDraft(""))}
+            onClick={() => actions.commit(draft, true, () => setDraft(''))}
           >
             <Icon icon={TickDouble02Icon} />
             Commit +&nbsp;push
           </button>
           <button
-            type="button"
-            className="secondary"
+            type='button'
+            className='secondary'
             disabled={!!pushBlock || actions.busy || !s.ahead}
             onClick={actions.push}
             title={pushBlock ?? `Push to ${s.upstream}`}
@@ -223,35 +233,35 @@ function Content({
           </button>
         </div>
       </div>
-      {(["staged", "changes"] as const).map((side) => {
-        const staged = side === "staged";
+      {(['staged', 'changes'] as const).map(side => {
+        const staged = side === 'staged';
         const files = s[side];
-        if (!files.length) return null;
+        if (files.length === 0) return null;
         const title = staged ? labels.staged : labels.unstaged;
         const moveButton = (batch: Change[], folder?: string) => (
           <Tool
             icon={staged ? MinusSignIcon : Add01Icon}
-            label={(staged ? "Unstage " : "Stage ") + (folder ? "folder " + folder : "all changes")}
+            label={(staged ? 'Unstage ' : 'Stage ') + (folder ? 'folder ' + folder : 'all changes')}
             disabled={actions.busy || batchBlocked(batch)}
             onClick={() =>
-              actions.run({ kind: "files", all: true, root, side, files: batch, revision: rev(s) })
+              actions.run({ kind: 'files', all: true, root, side, files: batch, revision: rev(s) })
             }
           />
         );
         return (
-          <div key={side} className="section">
-            <div className="row section-heading">
+          <div key={side} className='section'>
+            <div className='row section-heading'>
               <button
-                type="button"
+                type='button'
                 aria-expanded={layout[side]}
-                className="flex items-center flex-1 gap-1.5"
-                onClick={(e) => toggle(side, e)}
+                className='flex flex-1 items-center gap-1.5'
+                onClick={e => toggle(side, e)}
               >
                 <Chevron open={layout[side]} />
                 {title}
               </button>
               {moveButton(files)}
-              <span className="count">{files.length}</span>
+              <span className='count'>{files.length}</span>
             </div>
             {layout[side] && (
               <FileList
@@ -259,7 +269,7 @@ function Content({
                 tree={tree}
                 root={root}
                 moveButton={moveButton}
-                render={(file) => (
+                render={file => (
                   <FileRow
                     key={file.path}
                     {...{ file, side, root, actions, select, tree }}
@@ -271,7 +281,7 @@ function Content({
           </div>
         );
       })}
-      {!s.staged.length && !s.changes.length && <p className="hint">No changes</p>}
+      {s.staged.length === 0 && s.changes.length === 0 && <p className='hint'>No changes</p>}
     </>
   );
 }
@@ -291,14 +301,14 @@ function FileList({
 }) {
   const rows = useMemo(() => (tree ? changeTree(files).nodes : files), [files, tree]);
   function row(entry: TreeEntry): ReactNode {
-    if (!("children" in entry)) return render(entry);
+    if (!('children' in entry)) return render(entry);
     return (
-      <details className="file-folder" key={entry.path + "/"} open>
-        <summary className="row" title={entry.path}>
+      <details className='file-folder' key={entry.path + '/'} open>
+        <summary className='row' title={entry.path}>
           <Icon icon={ArrowRight01Icon} size={14} />
           <Icon icon={Folder01Icon} />
-          <span className="truncate flex-1">{singleLineLabel(entry.label)}</span>
-          <span className="inline-tools">
+          <span className='flex-1 truncate'>{singleLineLabel(entry.label)}</span>
+          <span className='inline-tools'>
             {moveButton(entry.files, entry.path)}
             <More root={root} path={entry.path} folder />
           </span>
@@ -331,35 +341,35 @@ function FileRow({
   useLayoutEffect(() => {
     if (!active || !ref.current) return;
     for (
-      let folder = ref.current.closest("details");
+      let folder = ref.current.closest('details');
       folder;
-      folder = folder.parentElement?.closest("details") ?? null
+      folder = folder.parentElement?.closest('details') ?? null
     )
       folder.open = true;
-    ref.current.scrollIntoView({ block: "nearest" });
+    ref.current.scrollIntoView({ block: 'nearest' });
   }, [active]);
   const { path, code, oldPath } = file;
   const label = oldPath ? `${oldPath} → ${path}` : path;
-  const directory = oldPath ? `← ${oldPath}` : !tree ? parent(path) : "";
+  const directory = oldPath ? `← ${oldPath}` : tree ? '' : parent(path);
   return (
-    <div className="row file" ref={ref} data-selected={active || undefined}>
+    <div className='row file' ref={ref} data-selected={active || undefined}>
       <button
-        type="button"
+        type='button'
         title={label}
-        className="file-open"
-        aria-current={active ? "true" : undefined}
+        className='file-open'
+        aria-current={active ? 'true' : undefined}
         onClick={() => select({ root, side, path })}
       >
         <FileIcon path={path} />
-        <span className="truncate">{singleLineLabel(leaf(path))}</span>
-        {directory && <span className="directory truncate">{singleLineLabel(directory)}</span>}
+        <span className='truncate'>{singleLineLabel(leaf(path))}</span>
+        {directory && <span className='directory truncate'>{singleLineLabel(directory)}</span>}
       </button>
-      <div className="inline-tools">
+      <div className='inline-tools'>
         <FileTools target={{ root, side, file }} actions={actions} />
         <More root={root} path={itemPath(path)} />
       </div>
-      <span className="code" data-code={file.conflict ? "U" : code}>
-        {code === "?" ? "U" : code}
+      <span className='code' data-code={file.conflict ? 'U' : code}>
+        {code === '?' ? 'U' : code}
       </span>
     </div>
   );

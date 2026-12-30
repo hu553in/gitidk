@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*.*.*'
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  check:
+    runs-on: nomac-cache
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: package.json
+      - uses: hu553in/repo-ops/.github/actions/setup-tools@main
+        with:
+          clang-format: 'true'
+      - uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun|${{ runner.os }}|${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun|${{ runner.os }}|
+      - run: bun ci
+      - run: bun check:all
+      - name: Package app archive
+        run: |
+          app=build/stable-macos-arm64/GitIDK.app
+          version=$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Release tag $GITHUB_REF_NAME must match app version v$version"
+            exit 1
+          fi
+          lipo -verify_arch arm64 "$app/Contents/MacOS/launcher"
+          lipo -verify_arch arm64 "$app/Contents/Resources/app/bun/window.dylib"
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "$app" dist/GitIDK-macos-arm64.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GitIDK-macos-arm64.zip
+          path: dist/GitIDK-macos-arm64.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+          archive: false
+
+  release:
+    needs: check
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: release-notes
+        uses: hu553in/repo-ops/.github/actions/release-notes@main
+      - uses: actions/download-artifact@v8
+        with:
+          name: GitIDK-macos-arm64.zip
+          path: dist
+          skip-decompress: true
+      - uses: softprops/action-gh-release@v3
+        with:
+          body_path: ${{ steps.release-notes.outputs.changelog }}
+          fail_on_unmatched_files: true
+          files: dist/GitIDK-macos-arm64.zip
+
+  homebrew:
+    needs: release
+    if: github.ref_type == 'tag'
+    runs-on: nomac
+    permissions: {}
+    steps:
+      - uses: hu553in/repo-ops/.github/actions/bump-homebrew-cask@main
+        with:
+          cask: hu553in/tap/gitidk
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}

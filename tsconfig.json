@@ -1,20 +1,29 @@
 {
   "compilerOptions": {
-    "strict": true,
-    "jsx": "react-jsx",
-    "skipLibCheck": true,
+    "target": "ESNext",
+    "lib": ["DOM", "DOM.Iterable", "ESNext"],
+    "module": "Preserve",
+    "moduleDetection": "force",
+    "verbatimModuleSyntax": true,
     "noEmit": true,
-    "types": ["bun", "vite/client"],
-    "lib": ["esnext", "dom", "dom.iterable"],
-    "moduleResolution": "bundler",
-    "module": "preserve",
-    "target": "esnext",
+    "skipLibCheck": true,
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "noUncheckedIndexedAccess": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "allowUnreachableCode": false,
+    "allowUnusedLabels": false,
+    "jsx": "react-jsx",
     "paths": {
       "electrobun": ["./.hutch/devkit/api/sdks/main/index.ts"],
       "electrobun/main": ["./.hutch/devkit/api/sdks/main/index.ts"],
       "electrobun/view": ["./.hutch/devkit/api/browser/index.ts"]
-    }
+    },
+    "types": ["bun", "vite/client"]
   },
-  "include": ["src", "tests", "vite.config.ts", "electrobun.config.ts"],
-  "exclude": ["node_modules", ".hutch", "build", "dist", "artifacts"]
+  "include": ["src", "tests", "*.config.ts"]
 }

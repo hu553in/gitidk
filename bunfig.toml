@@ -1,2 +1,109 @@
+[install]
+minimumReleaseAge = "3d"
+
 [fmt]
-printWidth = 110
+arrowParens = "avoid"
+bracketSameLine = false
+bracketSpacing = true
+endOfLine = "lf"
+jsxSingleQuote = true
+printWidth = 100
+proseWrap = "always"
+quoteProps = "as-needed"
+semi = true
+singleQuote = true
+sortImports = true
+sortPackageJson = { sortScripts = true }
+tabWidth = 2
+trailingComma = "es5"
+useTabs = false
+
+[fmt.sortTailwindcss]
+stylesheet = "./src/ui/style.css"
+
+[lint]
+reportUnusedDisableDirectives = "error"
+typeAware = true
+
+[lint.categories]
+correctness = "error"
+pedantic = "error"
+perf = "error"
+suspicious = "error"
+
+[lint.rules]
+# Views and integration tests use multiple SDK components and Git helpers together.
+"import/max-dependencies" = "off"
+"import/no-unassigned-import" = ["error", { allow = ["**/*.css"] }]
+# Keep related view logic and integration scenarios together.
+"max-lines" = "off"
+"max-lines-per-function" = "off"
+"no-alert" = "error"
+"prefer-const" = "error"
+# Views pass the current layout, menu items and handlers as props.
+"react-perf/jsx-no-new-array-as-prop" = "off"
+"react-perf/jsx-no-new-function-as-prop" = "off"
+"react-perf/jsx-no-new-object-as-prop" = "off"
+"react/no-danger" = "error"
+"react/self-closing-comp" = "error"
+"typescript/ban-ts-comment" = [
+  "error",
+  { minimumDescriptionLength = 3, "ts-check" = false, "ts-expect-error" = "allow-with-description" },
+]
+# Effects may omit cleanup and Git lookups may have no result.
+"typescript/consistent-return" = "off"
+"typescript/no-confusing-void-expression" = ["error", { ignoreArrowShorthand = true }]
+"typescript/no-deprecated" = "error"
+"typescript/no-explicit-any" = "error"
+# Empty strings and false flags use the same fallback as missing values.
+"typescript/prefer-nullish-coalescing" = [
+  "error",
+  { ignorePrimitives = { string = true, boolean = true } },
+]
+# React refs, IPC and filesystem calls take mutable SDK objects.
+"typescript/prefer-readonly-parameter-types" = "off"
+"typescript/return-await" = ["error", "always"]
+# Git and view flags use absence and false interchangeably.
+"typescript/strict-boolean-expressions" = [
+  "error",
+  { allowNullableBoolean = true, allowNullableString = true },
+]
+"typescript/switch-exhaustiveness-check" = "error"
+# Array callbacks accept just the element and ignore the index and array.
+"unicorn/no-array-callback-reference" = "off"
+# Explicit undefined initializes refs, clears dialog state and signals an absent result.
+"unicorn/no-useless-undefined" = "off"
+
+[[lint.overrides]]
+files = ["src/{discard,images}.ts", "tests/*.test.ts"]
+
+[lint.overrides.rules]
+# Discards and Git fixtures depend on prior state. Decoders share an image budget.
+"no-await-in-loop" = "off"
+
+[[lint.overrides]]
+files = ["src/ui/{Diff,HistoryDialog,Sidebar,controls}.tsx"]
+
+[lint.overrides.rules]
+# Status text, button groups and icon glyphs use ARIA roles.
+# The Markdown region shares CodeView's HTMLDivElement ref.
+"jsx-a11y/prefer-tag-over-role" = "off"
+
+[[lint.overrides]]
+files = ["src/ui/HistoryDialog.tsx"]
+
+[lint.overrides.rules]
+# Focus follows the active history pane or the inline branch form when it mounts.
+"jsx-a11y/no-autofocus" = "off"
+
+[[lint.overrides]]
+files = ["tests/*.test.ts"]
+
+[lint.overrides.rules]
+# Keep helpers local to the test that needs them.
+"unicorn/consistent-function-scoping" = "off"
+
+[test]
+coveragePathIgnorePatterns = ["tests/setup.ts"]
+coverageSkipTestFiles = true
+preload = ["./tests/setup.ts"]

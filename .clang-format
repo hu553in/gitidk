@@ -1,0 +1,7 @@
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 120
+LineEnding: LF
+ObjCBlockIndentWidth: 4
+ObjCBreakBeforeNestedBlockParam: false
+AllowShortIfStatementsOnASingleLine: WithoutElse
