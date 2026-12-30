@@ -27,3 +27,12 @@ export const labels = {
   discard: "Discard unstaged changes",
   trash: "Move to Trash",
 };
+
+export const singleLineLabel = (text: string) =>
+  text
+    .replace(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/g, "↵")
+    .replaceAll("\t", "⇥")
+    .replace(
+      /\p{Bidi_Control}/gu,
+      (ch) => `⟨U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`,
+    );

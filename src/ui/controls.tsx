@@ -1,4 +1,5 @@
 import { createFileTreeIconResolver } from "@pierre/trees";
+import { isComposing } from "@ui-sdk/core";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Alert02Icon,
@@ -10,11 +11,10 @@ import {
   MinusSignIcon,
   RepositoryIcon,
 } from "@hugeicons/core-free-icons";
-import type { ComponentProps } from "react";
+import { useEffect, useState, type ComponentProps, type KeyboardEvent } from "react";
 import { labels } from "../labels";
-import type { Side, Target } from "../model";
+import { trackedDiscardCandidate, type Side, type Target } from "../model";
 import { send } from "./api";
-import { canDiscard } from "./state";
 export type Glyph = ComponentProps<typeof HugeiconsIcon>["icon"];
 export function Icon({ icon, size = 16, spin = false }: { icon: Glyph; size?: number; spin?: boolean }) {
   return (
@@ -46,6 +46,39 @@ export function Tool({
     </button>
   );
 }
+export function messageShortcut(event: KeyboardEvent<HTMLTextAreaElement>) {
+  if (
+    event.key !== "Enter" ||
+    !event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.shiftKey ||
+    isComposing(event)
+  )
+    return false;
+  event.preventDefault();
+  return !event.repeat;
+}
+
+export function useDelayed(pending: boolean) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!pending) return setVisible(false);
+    const timer = setTimeout(() => setVisible(true), 200);
+    return () => clearTimeout(timer);
+  }, [pending]);
+  return pending && visible;
+}
+
+export function Loading({ children, className = "dialog-status" }: { children: string; className?: string }) {
+  const visible = useDelayed(true);
+  return (
+    <p role="status" className={visible ? className : undefined}>
+      {visible && children}
+    </p>
+  );
+}
+
 export function Problem({ text, onClose }: { text: string; onClose?: () => void }) {
   return (
     <div className="problem" role="alert">
@@ -140,7 +173,7 @@ export function FileTools({
   const blocked = actions.busy || file.dirtyOnly || file.path.endsWith("/");
   return (
     <>
-      {stage && !file.path.endsWith("/") && canDiscard(file) && (
+      {stage && !file.path.endsWith("/") && (untracked || trackedDiscardCandidate(file)) && (
         <Tool
           label={untracked ? labels.trash : labels.discard}
           icon={untracked ? Delete02Icon : Undo02Icon}

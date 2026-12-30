@@ -7,8 +7,8 @@ import { git } from "./git";
 import { diffFontSize } from "./sizing";
 import type { Workspace } from "./model";
 
-const path =
-  process.env.GITIDK_CONFIG_PATH || join(homedir(), "Library/Application Support/GitIDK/repos.json");
+export const settingsPath =
+  process.env.GITIDK_SETTINGS_PATH || join(homedir(), "Library/Application Support/GitIDK/settings.json");
 const defaults = {
   hide_clean_repos: false,
   group_by_parent: true,
@@ -18,7 +18,7 @@ const defaults = {
   split_diff: false,
 };
 
-export async function loadWorkspace(file = path): Promise<Workspace> {
+export async function loadWorkspace(file = settingsPath): Promise<Workspace> {
   const empty = { repos: [], view: defaults };
   try {
     if (
@@ -27,22 +27,18 @@ export async function loadWorkspace(file = path): Promise<Workspace> {
       }))
     )
       return empty;
-    const data = JSON.parse(await readFile(file, "utf8"));
-    const repos = Array.isArray(data) ? data : data.repos;
-    const view = { ...defaults, ...data.view };
+    const { repos, view, width, fontSize } = JSON.parse(await readFile(file, "utf8")) ?? {};
     if (
       !Array.isArray(repos) ||
       !repos.every((p) => typeof p === "string" && isAbsolute(p)) ||
-      (data.view !== undefined &&
-        (!data.view || typeof data.view !== "object" || Array.isArray(data.view))) ||
-      !Object.keys(defaults).every((k) => typeof view[k] === "boolean")
+      !Object.keys(defaults).every((key) => typeof view?.[key] === "boolean")
     )
-      throw Error("Invalid workspace settings");
+      throw Error("Invalid settings file");
     return {
       repos: [...new Set<string>(repos)],
       view,
-      width: Number.isFinite(data.width) ? data.width : undefined,
-      fontSize: Number.isFinite(data.fontSize) ? diffFontSize(data.fontSize) : undefined,
+      width: Number.isFinite(width) ? width : undefined,
+      fontSize: Number.isFinite(fontSize) ? diffFontSize(fontSize) : undefined,
     };
   } catch (error) {
     return {
@@ -51,7 +47,7 @@ export async function loadWorkspace(file = path): Promise<Workspace> {
     };
   }
 }
-export async function saveWorkspace(value: Workspace, file = path) {
+export async function saveWorkspace(value: Workspace, file = settingsPath) {
   if (value.error) throw Error(value.error);
   await mkdir(dirname(file), { recursive: true });
   await writeFileAtomic(file, JSON.stringify(value, null, 2) + "\n", {

@@ -2,13 +2,16 @@ import { afterEach, beforeEach, test, expect, setDefaultTimeout } from "bun:test
 import { chmod, mkdtemp, realpath, rm, symlink, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { branches, commitHash, edit, git, patch, push, status } from "../src/git";
+import { branchChoices, branches, commitHash, edit, git, patch, push, reviewPush, status } from "../src/git";
+import { details, history, historyPage } from "../src/history";
+import { lastCommit } from "../src/rewrite";
+import { discard } from "../src/discard";
 import { readMarkdownImages } from "../src/images";
 import { externalURL } from "../src/media";
 import { locateRegions, parseSingleFileDiff } from "../src/regions";
 import { rev } from "../src/ui/state";
 import { diffItem, markdownDocuments, svgImages } from "../src/ui/diffView";
-import type { Side, Status } from "../src/model";
+import type { Confirm, Side, Status } from "../src/model";
 
 setDefaultTimeout(30_000);
 
@@ -556,6 +559,7 @@ test("Push checks the exact branch and destination and never follows tags", asyn
   await command("config", "--unset", "remote.origin.mirror");
   await command("config", "push.followTags", "true");
   await command("tag", "-a", "v1", "-m", "example");
+  await command("branch", s.head, "HEAD^");
   await push(root, s);
   expect((await git(remote, ["rev-parse", "HEAD"])).trim()).toBe(s.head);
   expect(await git(remote, ["tag"])).toBe("");
@@ -723,6 +727,7 @@ test("Switch uses only local branches and refuses to overwrite the working copy"
   await command("commit", "-qm", "feature");
   await change("main");
   expect(await branches(root)).toEqual(["feature/one", "main"]);
+  expect((await branchChoices(root)).previous).toBe("feature/one");
   for (const name of ["-", "@{-1}", "other", "origin/other", "v1"])
     await expect(change(name)).rejects.toThrow();
   for (const name of ["@{-1}", "-f", "main"]) await expect(change(name, true)).rejects.toThrow();
@@ -793,4 +798,559 @@ test("A final bare carriage return survives staging", async () => {
   if (p.partial) await edit({ kind: "region", target, revision, raw: p.raw, region: regions(p.raw)[0] });
   else await move(revision, "changes");
   expect(await command("show", ":a")).toBe("new\r");
+});
+
+const emptyCommit = (title: string) => command("commit", "--allow-empty", "-qm", title);
+const approve = async () => true;
+
+test("Undo keeps the index and working edits and only reuses the message after confirmation", async () => {
+  await emptyCommit("base");
+  const parent = (await status(root)).head;
+  await write("file", "committed");
+  await command("add", "file");
+  await command("commit", "-qm", "Summary\n\nFull body");
+  await write("file", "staged");
+  await command("add", "file");
+  await write("file", "working");
+  const revision = await status(root);
+  const action = { kind: "undo" as const, root, revision };
+  expect(await edit(action, undefined, async () => false)).toBeUndefined();
+  expect((await status(root)).head).toBe(revision.head);
+  await expect(
+    edit(action, undefined, async () => {
+      await command("update-ref", "refs/remotes/other/topic", "HEAD");
+      return true;
+    }),
+  ).rejects.toThrow("changed");
+  const result = await edit(action, undefined, async (_, message) => {
+    for (const word of [root, "main", "Summary", revision.head.slice(0, 7), "staged", "working", "remote"])
+      expect(message).toContain(word);
+    return true;
+  });
+  expect(result).toEqual({ head: parent, draft: "Summary\n\nFull body" });
+  expect((await status(root)).head).toBe(parent);
+  expect(await command("show", ":file")).toBe("staged");
+  expect(await Bun.file(join(root, "file")).text()).toBe("working");
+  await expect(edit(action, undefined, approve)).rejects.toThrow("revision");
+});
+
+test("History rewrites reject a stale review, detached HEAD, shallow boundary and resolved operations", async () => {
+  await emptyCommit("first");
+  const first = await status(root);
+  await expect(edit({ kind: "undo", root, revision: first }, undefined, approve)).rejects.toThrow("parent");
+  await emptyCommit("last");
+  const revision = await status(root);
+  const amend = { kind: "amend" as const, root, revision, message: "changed", published: false };
+  await expect(edit({ ...amend, revision: first })).rejects.toThrow("revision");
+  const undo = { kind: "undo" as const, root, revision };
+  await expect(
+    edit(undo, undefined, async () => {
+      await write("extra", "staged");
+      await command("add", "extra");
+      return true;
+    }),
+  ).rejects.toThrow("changed");
+  for (const marker of ["sequencer/todo", "BISECT_START", "MERGE_HEAD", "rebase-merge/interactive"]) {
+    await write(".git/" + marker, revision.head + "\n");
+    await expect(edit(amend)).rejects.toThrow("progress");
+    await expect(edit(undo, undefined, approve)).rejects.toThrow("progress");
+    await rm(join(root, ".git", marker.split("/")[0]), { recursive: true });
+  }
+  const clone = join(temp, "clone");
+  await git(temp, ["clone", "-q", "--depth=1", "file://" + root, clone]);
+  const shallow = await status(clone);
+  expect((await details(clone, shallow.head)).base).toBe("shallow boundary");
+  await git(clone, ["switch", "--orphan", "new-root"]);
+  await git(clone, ["commit", "--allow-empty", "-qm", "root"]);
+  expect((await details(clone, (await status(clone)).head)).base).toBe("root");
+  await git(clone, ["switch", "main"]);
+  await expect(edit({ ...amend, root: clone, revision: shallow })).rejects.toThrow("shallow");
+  await expect(edit({ ...undo, root: clone, revision: shallow }, undefined, approve)).rejects.toThrow(
+    "shallow",
+  );
+  await command("switch", "--detach", "-q");
+  const detached = await status(root);
+  await expect(edit({ ...amend, revision: detached })).rejects.toThrow("local branch");
+  await expect(edit({ ...undo, revision: detached }, undefined, approve)).rejects.toThrow("local branch");
+  expect(detached.head).toBe(revision.head);
+});
+
+test("Resolving the last conflict still leaves the cherry-pick in progress", async () => {
+  async function save(text: string) {
+    await write("file", text);
+    await command("add", "file");
+    await command("commit", "-qm", text);
+  }
+  await save("base");
+  await command("switch", "-qc", "topic");
+  await save("topic");
+  await command("switch", "-q", "main");
+  await save("current");
+  await expect(command("cherry-pick", "topic")).rejects.toThrow();
+  await write("file", "resolved");
+  await command("add", "file");
+  const revision = await status(root);
+  expect(revision.changes).toEqual([]);
+  await expect(edit({ kind: "undo", root, revision }, undefined, approve)).rejects.toThrow("progress");
+  await expect(edit({ kind: "amend", root, revision, message: "new", published: false })).rejects.toThrow(
+    "progress",
+  );
+  expect(await status(root)).toEqual(revision);
+  await command("cherry-pick", "--continue");
+  expect(await command("show", "HEAD:file")).toBe("resolved");
+});
+
+test("Editing the message keeps a root or empty commit and respects hooks, signing and publication", async () => {
+  await emptyCommit("old\n\nBody");
+  const revision = await status(root);
+  const before = await lastCommit(root, revision);
+  expect(before.message).toBe("old\n\nBody\n");
+  const amend = { kind: "amend" as const, root, revision, published: false, message: "new\n\n# Keep me" };
+  for (const message of [before.message, "  ", before.message.trim()])
+    await expect(edit({ ...amend, message })).rejects.toThrow();
+  await command("update-ref", "refs/remotes/origin/main", "HEAD");
+  expect((await lastCommit(root, revision)).published).toBe(true);
+  await expect(edit(amend)).rejects.toThrow("Publication");
+  amend.published = true;
+  await command("config", "gpg.program", "/usr/bin/false");
+  await command("config", "commit.gpgSign", "true");
+  await expect(edit(amend)).rejects.toThrow();
+  expect((await status(root)).head).toBe(revision.head);
+  await command("config", "commit.gpgSign", "false");
+  await write("a", "staged");
+  await command("add", "a");
+  await write("a", "working");
+  const tree = await command("show", "-s", "--format=%T %P");
+  expect((await edit(amend))?.warning).toBeUndefined();
+  expect(await command("show", "-s", "--format=%T %P")).toBe(tree);
+  expect((await lastCommit(root, await status(root))).message).toBe(amend.message + "\n");
+  expect(await command("show", ":a")).toBe("staged");
+  expect(await Bun.file(join(root, "a")).text()).toBe("working");
+  await emptyCommit("include staged");
+  await emptyCommit("empty");
+  const spaced = await status(root);
+  await edit({ ...amend, revision: spaced, message: "  empty", published: false });
+  await edit({ ...amend, revision: await status(root), message: "empty", published: false });
+  expect(await command("log", "-1", "--format=%B")).toBe("empty\n\n");
+  const hook = ".git/hooks/commit-msg";
+  await write(hook, '#!/bin/sh\necho added >> "$1"\n');
+  await chmod(join(root, hook), 0o755);
+  const result = await edit({ ...amend, revision: await status(root), published: false });
+  expect(result?.warning).toContain("Review");
+  expect((await lastCommit(root, await status(root))).message).toContain("added");
+});
+
+test("The previous branch preserves Unicode separators and ignores a detached checkout", async () => {
+  await emptyCommit("base");
+  await command("branch", "topic");
+  await command("switch", "-qc", "topic\u2028");
+  await command("switch", "-q", "main");
+  expect((await branchChoices(root)).previous).toBe("topic\u2028");
+  await command("switch", "--detach", "-q");
+  await command("switch", "-q", "main");
+  expect((await branchChoices(root)).previous).toBeUndefined();
+});
+
+test("History walks a fixed merge graph across pages, reads literal paths and only edits the merge message", async () => {
+  const empty = await history(root, await status(root));
+  expect((await historyPage(root, empty, "all", 0)).commits).toEqual([]);
+  const path = "line\nbreak\tname";
+  await write(path, "old");
+  await command("add", path);
+  await command("commit", "-qm", "root\n\nFull message");
+  const base = (await status(root)).head;
+  expect(await details(root, base)).toMatchObject({
+    base: "root",
+    message: "root\n\nFull message\n",
+    body: "Full message",
+    files: [{ path, code: "A" }],
+  });
+  await command("switch", "-qc", "zzz");
+  await command("mv", path, "renamed");
+  await command("commit", "-qm", "renamed");
+  await command("switch", "-q", "main");
+  expect(await branchChoices(root)).toEqual({ names: ["zzz", "main"], previous: "zzz" });
+  for (const branch of ["main", "zzz"]) {
+    const tree = (await command("rev-parse", branch + "^{tree}")).trim();
+    let parent = branch;
+    for (let i = 0; i < 51; i++)
+      parent = (await command("commit-tree", tree, "-p", parent, "-m", "row " + i)).trim();
+    await command("update-ref", "refs/heads/" + branch, parent);
+  }
+  await command("merge", "--no-ff", "-qm", "merge", "zzz");
+  const revision = await status(root);
+  const snapshot = await history(root, revision);
+  const expected = (await command("rev-list", "--topo-order", "HEAD")).trim().split("\n");
+  const first = await historyPage(root, snapshot, "all", 0);
+  expect(first.commits[0]).toMatchObject({ title: "merge", author: "Example", oid: revision.head });
+  expect(await details(root, revision.head)).toMatchObject({
+    base: "first parent",
+    files: [{ code: "R", path: "renamed", oldPath: path }],
+  });
+  await expect(edit({ kind: "undo", root, revision }, undefined, approve)).rejects.toThrow("parent");
+  const original = await command("show", "-s", "--format=%T %P");
+  expect(
+    (await edit({ kind: "amend", root, revision, published: false, message: "Edited merge" }))?.warning,
+  ).toBeUndefined();
+  expect(await command("show", "-s", "--format=%T %P")).toBe(original);
+  await emptyCommit("later");
+  const second = await historyPage(root, snapshot, "all", first.next!);
+  const third = await historyPage(root, snapshot, "all", second.next!);
+  expect([...first.commits, ...second.commits, ...third.commits].map((c) => c.oid)).toEqual(expected);
+  expect(third.next).toBeUndefined();
+  const filtered = await historyPage(root, snapshot, "all", 0, "ROW");
+  const next = await historyPage(root, snapshot, "all", filtered.next!, "ROW");
+  const rows = [...first.commits, ...second.commits, ...third.commits].filter((c) =>
+    c.title.startsWith("row "),
+  );
+  expect([...filtered.commits, ...next.commits]).toEqual(rows.slice(0, 100));
+  await command("branch", "-D", "zzz");
+  expect((await branchChoices(root)).previous).toBeUndefined();
+});
+
+test("An oversized path list still leaves the commit message and comparison available", async () => {
+  const blob = (await git(root, ["hash-object", "-w", "--stdin"], "content")).trim();
+  const entries = Array.from(
+    { length: 8192 },
+    (_, i) => `100644 blob ${blob}\t${String(i).padStart(128, "0")}\n`,
+  );
+  const tree = (await git(root, ["mktree"], entries.join(""))).trim();
+  const oid = (await command("commit-tree", tree, "-m", "Import\n\nFull message")).trim();
+  expect(await details(root, oid)).toEqual({
+    base: "root",
+    message: "Import\n\nFull message\n",
+    body: "Full message",
+    files: null,
+  });
+});
+
+test("History searches literal message text in the pinned range, excluding authors and notes", async () => {
+  await command("config", "grep.patternType", "extended");
+  await emptyCommit("Update [42] with --all\n\nКнопка");
+  await command("notes", "add", "-m", "Annotation");
+  const snapshot = await history(root, await status(root));
+  await emptyCommit("More [42] with --all");
+  for (const search of ["[42]", "--all", "кнопка"]) {
+    const page = await historyPage(root, snapshot, "all", 0, search);
+    expect(page.commits.map((c) => c.oid)).toEqual([snapshot.head]);
+  }
+  for (const search of [".*", "Example", "Annotation"])
+    expect((await historyPage(root, snapshot, "all", 0, search)).commits).toEqual([]);
+  for (const search of ["x\ny", "x\ry", "x\0y"])
+    await expect(historyPage(root, snapshot, "all", 0, search)).rejects.toThrow("single line");
+});
+
+test("History reads encoded messages and writes UTF-8 for both commit and amend", async () => {
+  await command("config", "i18n.commitEncoding", "ISO-8859-1");
+  await write(".git/message", Buffer.from("Café", "latin1"));
+  await command("commit", "--allow-empty", "-qF", ".git/message");
+  const revision = await status(root);
+  const page = await historyPage(root, await history(root, revision), "all", 0, "Café");
+  expect(page.commits.map((c) => c.title)).toEqual(["Café"]);
+  expect((await details(root, revision.head)).message).toBe("Café\n");
+  const message = "Кофе";
+  await edit({ kind: "amend", root, revision, message, published: false });
+  expect((await lastCommit(root, await status(root))).message).toBe(message + "\n");
+  await write("a", "file");
+  await command("add", "a");
+  await commit(await status(root), "Thé");
+  expect(await command("log", "--encoding=UTF-8", "--format=%s")).toBe("Thé\nКофе\n");
+});
+
+test("Local history remains available when the configured upstream is missing", async () => {
+  await emptyCommit("local");
+  await command("remote", "add", "origin", join(temp, "missing"));
+  await command("config", "branch.main.remote", "origin");
+  await command("config", "branch.main.merge", "refs/heads/gone");
+  const revision = await status(root);
+  expect(revision.upstream).toBe("origin/gone");
+  const snapshot = await history(root, revision);
+  expect(snapshot.upstream).toBeUndefined();
+  expect((await historyPage(root, snapshot, "all", 0)).commits[0].oid).toBe(revision.head);
+});
+
+test("Incoming and outgoing pin both endpoints and branch creation never switches, tracks or overwrites", async () => {
+  await emptyCommit("base");
+  const remote = join(temp, "remote");
+  await git(temp, ["clone", "--bare", "-q", root, remote]);
+  await command("remote", "add", "origin", remote);
+  await command("push", "-qu", "origin", "main");
+  const incoming = (await command("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "from upstream")).trim();
+  await command("update-ref", "refs/remotes/origin/main", incoming);
+  await emptyCommit("local");
+  const revision = await status(root);
+  const snapshot = await history(root, revision);
+  expect(snapshot.upstream).toMatchObject({ ahead: 1, behind: 1, oid: incoming });
+  await command("branch", incoming, "HEAD");
+  await command("update-ref", "refs/remotes/origin/main", "HEAD");
+  expect((await historyPage(root, snapshot, "incoming", 0)).commits.map((c) => c.title)).toEqual([
+    "from upstream",
+  ]);
+  expect((await historyPage(root, snapshot, "outgoing", 0)).commits.map((c) => c.title)).toEqual(["local"]);
+  expect((await historyPage(root, snapshot, "outgoing", 0, "upstream")).commits).toEqual([]);
+  expect((await historyPage(root, snapshot, "incoming", 0, "upstream")).commits.map((c) => c.oid)).toEqual([
+    incoming,
+  ]);
+  await command("config", "branch.autoSetupMerge", "always");
+  const action = { kind: "branch" as const, root, revision, branch: "from/history", oid: incoming };
+  await edit(action);
+  expect((await status(root)).branch).toBe("main");
+  expect((await command("rev-parse", "from/history")).trim()).toBe(incoming);
+  expect(await command("for-each-ref", "--format=%(upstream)", "refs/heads/from/history")).toBe("\n");
+  await expect(edit({ ...action, oid: revision.head })).rejects.toThrow();
+  await expect(edit({ ...action, oid: "HEAD", branch: "bad" })).rejects.toThrow();
+  await expect(edit({ ...action, branch: "@{-1}" })).rejects.toThrow();
+  await command("config", "branch.orphan.remote", "origin");
+  await command("config", "branch.orphan.merge", "refs/heads/main");
+  await expect(edit({ ...action, branch: "orphan" })).rejects.toThrow("upstream settings");
+  expect(await command("branch", "--list", "orphan")).toBe("");
+  expect((await command("rev-parse", "from/history")).trim()).toBe(incoming);
+});
+
+test("A shallow fetch cannot authorize a force push with incomplete incoming history", async () => {
+  await emptyCommit("base");
+  const clone = join(temp, "clone");
+  await git(temp, ["clone", "-q", root, clone]);
+  await emptyCommit("missing");
+  await emptyCommit("tip");
+  await git(clone, ["fetch", "--depth=1", "origin"]);
+  const revision = await status(clone);
+  expect((await history(clone, revision)).upstream?.behind).toBe(1);
+  await expect(reviewPush(clone, revision)).rejects.toThrow("shallow");
+});
+
+test("Only a reviewed lease can replace the upstream after undo, even with no outgoing commits", async () => {
+  await emptyCommit("base");
+  const remote = join(temp, "private-destination");
+  const other = join(temp, "other");
+  await git(temp, ["init", "--bare", "-q", "-b", "main", remote]);
+  await command("remote", "add", "origin", remote);
+  await emptyCommit("published");
+  const published = (await status(root)).head;
+  await command("push", "-qu", "origin", "main");
+  await git(temp, ["clone", "-q", "--bare", remote, other]);
+  await edit({ kind: "undo", root, revision: await status(root) }, undefined, approve);
+  const revision = await status(root);
+  expect(revision.ahead).toBe(0);
+  expect(revision.behind).toBe(1);
+  const review = await reviewPush(root, revision);
+  expect(review).toMatchObject({
+    head: revision.head,
+    remote: "origin",
+    ref: "refs/heads/main",
+    upstream: { oid: published, behind: 1 },
+  });
+  expect(JSON.stringify(review)).not.toContain(remote);
+  expect((await historyPage(root, review, "incoming", 0)).commits.map((c) => c.title)).toEqual(["published"]);
+  expect((await historyPage(root, review, "incoming", 0, "missing")).commits.map((c) => c.title)).toEqual([
+    "published",
+  ]);
+  const force = (lease: string) => edit({ kind: "forcePush", root, revision, lease });
+  const upstream = async () => (await git(remote, ["rev-parse", "HEAD"])).trim();
+  await expect(force("")).rejects.toThrow("changed");
+  await command("remote", "set-url", "origin", other);
+  await expect(force(review.lease)).rejects.toThrow("changed");
+  expect((await git(other, ["rev-parse", "HEAD"])).trim()).toBe(published);
+  await command("remote", "set-url", "origin", remote);
+  await command("config", "remote.origin.mirror", "true");
+  await expect(force(review.lease)).rejects.toThrow("Remote is a mirror");
+  await command("config", "--unset", "remote.origin.mirror");
+  const hook = ".git/hooks/pre-push";
+  await write(hook, "#!/bin/sh\necho 'review required' >&2\nexit 1\n");
+  await chmod(join(root, hook), 0o755);
+  const rejected = force(review.lease);
+  await expect(rejected).rejects.toThrow("review required");
+  await expect(rejected).rejects.not.toThrow(remote);
+  await unlink(join(root, hook));
+  expect(await upstream()).toBe(published);
+  await command("config", "remote.origin.receivepack", "git-receive-pack");
+  await expect(force(review.lease)).rejects.toThrow("changed");
+  await command("config", "--unset", "remote.origin.receivepack");
+  await command("switch", "-qc", "changed");
+  await expect(force(review.lease)).rejects.toThrow("revision");
+  await command("switch", "-q", "main");
+  expect(await upstream()).toBe(published);
+  const next = (await git(remote, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "someone else"])).trim();
+  await git(remote, ["update-ref", "refs/heads/main", next]);
+  await expect(force(review.lease)).rejects.toThrow("Fetch");
+  expect(await upstream()).toBe(next);
+  await command("fetch", "origin");
+  await expect(force(review.lease)).rejects.toThrow("changed");
+  expect(await upstream()).toBe(next);
+  await command("tag", "-a", "private", "-m", "local");
+  await command("config", "push.followTags", "true");
+  await command("branch", revision.head, published);
+  await force((await reviewPush(root, revision)).lease);
+  expect(await upstream()).toBe(revision.head);
+  expect(await git(remote, ["tag"])).toBe("");
+  expect((await status(root)).behind).toBe(0);
+});
+
+test("Bulk discard skips an unresolved merge and a changed submodule", async () => {
+  const { lib } = await updateSubmodule();
+  const submoduleHead = (await status(lib)).head;
+  await write("plain", "original");
+  await write("conflict", "base");
+  await command("add", "plain", "conflict");
+  await command("commit", "-qm", "base files");
+  await command("switch", "-qc", "other");
+  await write("conflict", "other");
+  await command("commit", "-qm", "other", "--", "conflict");
+  await command("switch", "-q", "main");
+  await write("conflict", "main");
+  await command("commit", "-qm", "main", "--", "conflict");
+  await expect(command("merge", "other")).rejects.toThrow();
+  const markers = await Bun.file(join(root, "conflict")).text();
+  const unmerged = await command("ls-files", "-u");
+  await write("plain", "edited");
+  const revision = await status(root);
+  expect(revision.changes.some((file) => file.conflict)).toBeTrue();
+  expect(revision.changes.some((file) => file.submodule)).toBeTrue();
+  await discard({ kind: "discardTracked", root, revision, files: revision.changes }, approve, () => false);
+  expect(await Bun.file(join(root, "plain")).text()).toBe("original");
+  expect(await Bun.file(join(root, "conflict")).text()).toBe(markers);
+  expect(await command("ls-files", "-u")).toBe(unmerged);
+  expect((await status(lib)).head).toBe(submoduleHead);
+});
+
+test("Bulk discard rechecks every tracked file and preserves staged, untracked, ignored and unsupported changes", async () => {
+  const name = ":(glob)** [1]\nfile";
+  await write(name, "base");
+  await write("gone", "base");
+  await write(".gitignore", "ignored\n");
+  await symlink("gone", join(root, "link"));
+  await command("add", ".");
+  await command("commit", "-qm", "first");
+  await write(name, "staged");
+  await command("add", name);
+  await write(name, "unstaged");
+  await write("ignored", "keep");
+  await write("untracked", "keep");
+  for (const path of ["ita", "deleted-ita"]) await write(path, "new");
+  await command("add", "-N", "ita", "deleted-ita");
+  for (const path of ["gone", "deleted-ita", "link"]) await unlink(join(root, path));
+  const revision = await status(root);
+  const request = { kind: "discardTracked" as const, root, revision, files: revision.changes };
+  const run = (confirm: Confirm) =>
+    discard(request, confirm, () => {
+      throw Error("Unexpected trash");
+    });
+  await run(async (_, message) => {
+    expect(message).toContain("2 tracked files");
+    expect(message).toContain("cannot be undone");
+    return false;
+  });
+  expect(await Bun.file(join(root, name)).text()).toBe("unstaged");
+  await expect(
+    run(async () => {
+      await write(name, "saved during confirmation");
+      return true;
+    }),
+  ).rejects.toThrow("changed");
+  expect(await Bun.file(join(root, name)).text()).toBe("saved during confirmation");
+  expect(await Bun.file(join(root, "gone")).exists()).toBe(false);
+  await run(approve);
+  expect(await Bun.file(join(root, name)).text()).toBe("staged");
+  expect(await command("show", ":" + name)).toBe("staged");
+  expect(await Bun.file(join(root, "gone")).text()).toBe("base");
+  for (const path of ["untracked", "ignored"]) expect(await Bun.file(join(root, path)).text()).toBe("keep");
+  expect((await status(root)).changes.map((f) => f.path).sort()).toEqual([
+    "deleted-ita",
+    "ita",
+    "link",
+    "untracked",
+  ]);
+});
+
+test("Discard skips deleted intent-to-add paths after a rename and files below a blocked folder", async () => {
+  await write("source", "original");
+  await write("folder/file", "tracked");
+  await write("linked/file", "tracked");
+  await write("other", "base");
+  await command("add", ".");
+  await command("commit", "-qm", "base");
+  await command("mv", "source", "destination");
+  await write("source", "temporary");
+  await command("add", "-N", "source");
+  await unlink(join(root, "source"));
+  await rm(join(root, "folder"), { recursive: true });
+  await write("folder", "keep");
+  await rm(join(root, "linked"), { recursive: true });
+  await symlink(temp, join(root, "linked"));
+  await write("other", "working");
+  const revision = await status(root);
+  expect(revision.staged[0]).toMatchObject({ code: "R", oldPath: "source" });
+  await discard(
+    { kind: "discardTracked", root, revision, files: revision.changes },
+    async (_, message) => {
+      expect(message).toContain("1 tracked file in");
+      return true;
+    },
+    () => false,
+  );
+  expect(await Bun.file(join(root, "source")).exists()).toBeFalse();
+  expect(await Bun.file(join(root, "folder")).text()).toBe("keep");
+  expect(await Bun.file(join(temp, "file")).exists()).toBeFalse();
+  expect(await Bun.file(join(root, "other")).text()).toBe("base");
+  expect((await status(root)).staged).toEqual(revision.staged);
+});
+
+test("Bulk discard refuses a replaced directory or index, and tracked-only staging leaves new files alone", async () => {
+  await write("a", "base");
+  await write("b", "base");
+  await command("add", ".");
+  await command("commit", "-qm", "base");
+  await write("a", "working");
+  await unlink(join(root, "b"));
+  await write("untracked", "keep");
+  const revision = await status(root);
+  const request = { kind: "discardTracked" as const, root, revision, files: revision.changes };
+  await expect(
+    discard(
+      request,
+      async () => {
+        await write("b/only copy", "keep");
+        return true;
+      },
+      () => false,
+    ),
+  ).rejects.toThrow();
+  expect(await Bun.file(join(root, "b/only copy")).text()).toBe("keep");
+  expect(await Bun.file(join(root, "a")).text()).toBe("working");
+  await discard(
+    request,
+    async (_, message) => {
+      expect(message).toContain("1 tracked file in");
+      return true;
+    },
+    () => false,
+  );
+  expect(await Bun.file(join(root, "a")).text()).toBe("base");
+  expect(await Bun.file(join(root, "b/only copy")).text()).toBe("keep");
+  await write("a", "working");
+  await rm(join(root, "b"), { recursive: true });
+  await expect(
+    discard(
+      request,
+      async () => {
+        await command("add", "a");
+        await write("a", "later");
+        return true;
+      },
+      () => false,
+    ),
+  ).rejects.toThrow();
+  expect(await Bun.file(join(root, "a")).text()).toBe("later");
+  const s = await status(root);
+  await edit({
+    kind: "files",
+    root,
+    revision: s,
+    side: "changes",
+    all: true,
+    files: s.changes.filter((f) => f.code !== "?"),
+  });
+  expect((await status(root)).changes).toEqual([{ path: "untracked", code: "?" }]);
+  expect(await command("show", ":a")).toBe("later");
+  expect((await status(root)).staged.map((f) => f.code)).toEqual(["M", "D"]);
 });

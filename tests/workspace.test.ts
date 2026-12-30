@@ -1,12 +1,12 @@
 import { expect, test, afterEach, spyOn } from "bun:test";
 import { mkdtemp, rm, realpath, symlink, readlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { loadWorkspace, saveWorkspace } from "../src/workspace";
 import { diffFontSize } from "../src/sizing";
 import { discard } from "../src/discard";
 import { status, git } from "../src/git";
-import { open } from "../src/open";
+import { open, revealFile } from "../src/open";
 import type { Discard } from "../src/model";
 
 const dirs: string[] = [];
@@ -19,7 +19,7 @@ afterEach(async () => {
   for (const root of dirs.splice(0)) await rm(root, { recursive: true, force: true });
 });
 
-test("Terminal opens only existing folders, derives the group from the root and checks the current handler", async () => {
+test("Open preserves literal paths, clears Electron Node mode and checks Terminal folders and handler", async () => {
   const parent = await temp();
   const root = join(parent, "repo");
   const path = "src/ui's $(echo hello)";
@@ -27,10 +27,19 @@ test("Terminal opens only existing folders, derives the group from the root and 
   await Bun.write(join(root, file), "text");
   await symlink("..", join(root, "link"));
   const launches: string[][] = [];
+  const original = process.env.ELECTRON_RUN_AS_NODE;
   let handler = "/Applications/My Terminal.app";
-  const spawn = spyOn(Bun, "spawn").mockImplementation(((args: string[]) => {
+  const spawn = spyOn(Bun, "spawn").mockImplementation(((
+    args: string[],
+    options: { env?: NodeJS.ProcessEnv },
+  ) => {
     const lookup = args[0] === "/usr/bin/osascript";
-    if (!lookup) launches.push(args);
+    if (!lookup) {
+      const env = options.env ?? process.env;
+      expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+      expect(env.PATH).toBe(process.env.PATH);
+      launches.push(args);
+    }
     return {
       stdout: new Response(lookup ? handler + "\n" : "").body,
       stderr: new Response("").body,
@@ -38,6 +47,7 @@ test("Terminal opens only existing folders, derives the group from the root and 
     };
   }) as typeof Bun.spawn);
   try {
+    process.env.ELECTRON_RUN_AS_NODE = "1";
     const app = "Terminal";
     await open({ root, app });
     await open({ root, path, app });
@@ -46,6 +56,18 @@ test("Terminal opens only existing folders, derives the group from the root and 
     await expect(open({ root, app: "Rex", path: file })).rejects.toThrow();
     await open({ root, path: file, app: "Finder" });
     await open({ root, path: file, app: "Zed" });
+    await open({ root, path: file, app: "VS Code" });
+    const settings = join(root, "-test settings.json");
+    expect(await revealFile(join(root, "missing", "settings.json"))).toBe(false);
+    expect(await revealFile(settings)).toBe(false);
+    expect(await Bun.file(settings).exists()).toBe(false);
+    await Bun.write(settings, "invalid JSON");
+    expect(await revealFile(settings)).toBe(true);
+    expect(await revealFile(root + "/.")).toBe(true);
+    expect(await revealFile(root + "/..")).toBe(true);
+    expect(await revealFile(relative(process.cwd(), root) + "/link/repo/-test settings.json")).toBe(true);
+    expect(await Bun.file(settings).text()).toBe("invalid JSON");
+    expect(process.env.ELECTRON_RUN_AS_NODE).toBe("1");
     for (const invalid of ["..", parent, "missing", file, "link", "link/repo"]) {
       await expect(open({ root, app, path: invalid })).rejects.toThrow();
     }
@@ -59,15 +81,22 @@ test("Terminal opens only existing folders, derives the group from the root and 
       ["/usr/bin/open", "-b", "com.superlogical.rex", parent],
       ["/usr/bin/open", "-R", join(root, file)],
       ["/usr/bin/open", "-b", "dev.zed.Zed", join(root, file)],
+      ["/usr/bin/open", "-b", "com.microsoft.VSCode", join(root, file)],
+      ["/usr/bin/open", "-R", settings],
+      ["/usr/bin/open", "-R", root],
+      ["/usr/bin/open", "-R", parent],
+      ["/usr/bin/open", "-R", settings],
     ]);
   } finally {
     spawn.mockRestore();
+    if (original === undefined) delete process.env.ELECTRON_RUN_AS_NODE;
+    else process.env.ELECTRON_RUN_AS_NODE = original;
   }
 });
 
 test("Read existing settings and protect unreadable settings or a dangling link", async () => {
   const root = await temp();
-  const path = join(root, "repos.json");
+  const path = join(root, "settings.json");
   const initial = await loadWorkspace(path);
   expect(initial.view).toEqual({
     group_by_parent: true,
@@ -80,24 +109,33 @@ test("Read existing settings and protect unreadable settings or a dangling link"
   const settings = { repos: [root], view: { ...initial.view, group_by_parent: false }, width: 380 };
   await saveWorkspace(settings, path);
   expect(await loadWorkspace(path)).toEqual(settings);
-  await Bun.write(path, "{");
-  const invalid = await loadWorkspace(path);
-  expect(invalid.error).toBeTruthy();
-  await expect(saveWorkspace(invalid, path)).rejects.toThrow();
-  expect(await Bun.file(path).text()).toBe("{");
+  for (const content of [
+    "{",
+    JSON.stringify([root]),
+    JSON.stringify({ repos: [root] }),
+    JSON.stringify({ repos: [root], view: { collapse_unchanged: true } }),
+    JSON.stringify({ repos: [root], view: { ...initial.view, split_diff: "false" } }),
+    JSON.stringify({ repos: ["relative"], view: initial.view }),
+  ]) {
+    await Bun.write(path, content);
+    const invalid = await loadWorkspace(path);
+    expect(invalid.error).toBeTruthy();
+    await expect(saveWorkspace(invalid, path)).rejects.toThrow();
+    expect(await Bun.file(path).text()).toBe(content);
+  }
   const link = join(root, "link");
   await symlink("missing", link);
   expect((await loadWorkspace(link)).error).toBeTruthy();
   expect(await readlink(link)).toBe("missing");
 });
 
-test("Older workspaces keep their diff context and save wrap and split independently", async () => {
+test("Wrap and split settings persist independently of diff context", async () => {
   const root = await temp();
-  const path = join(root, "repos.json");
-  await Bun.write(path, JSON.stringify({ repos: [root], view: { collapse_unchanged: true } }));
-  const settings = await loadWorkspace(path);
-  expect(settings.view).toMatchObject({ collapse_unchanged: true, wrap_lines: false, split_diff: false });
+  const path = join(root, "settings.json");
+  const initial = await loadWorkspace(path);
+  const settings = { repos: [root], view: { ...initial.view, collapse_unchanged: true } };
   for (const [wrap_lines, split_diff] of [
+    [false, false],
     [true, false],
     [false, true],
     [true, true],
@@ -106,14 +144,14 @@ test("Older workspaces keep their diff context and save wrap and split independe
     await saveWorkspace(structuredClone(expected), path);
     expect(await loadWorkspace(path)).toEqual(expected);
   }
-  await Bun.write(path, JSON.stringify({ repos: [root], view: { split_diff: "false" } }));
-  expect((await loadWorkspace(path)).error).toBeTruthy();
 });
 
 test("Diff font size survives a restart and stays separate from view flags and sidebar width", async () => {
   const root = await temp();
-  const file = join(root, "repos.json");
-  await Bun.write(file, JSON.stringify({ repos: [root], width: 365, view: { split_diff: true } }));
+  const file = join(root, "settings.json");
+  const initial = await loadWorkspace(file);
+  const seeded = { repos: [root], width: 365, view: { ...initial.view, split_diff: true } };
+  await Bun.write(file, JSON.stringify(seeded));
   const settings = await loadWorkspace(file);
   expect(diffFontSize(settings.fontSize)).toBe(12.5);
   const larger = diffFontSize(settings.fontSize, "zoomIn");

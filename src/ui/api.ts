@@ -32,10 +32,7 @@ export const api = rpc.request;
 export const send = rpc.send;
 export const refresh = (root?: string) => {
   const queryKey = root ? ["git", root] : ["git"];
-  void client.cancelQueries(
-    { queryKey, type: "active", predicate: (q) => q.state.data === undefined },
-    { silent: true },
-  );
+  void client.cancelQueries({ queryKey, fetchStatus: "fetching" }, { silent: true });
   return client.invalidateQueries({ queryKey });
 };
 export const statusQuery = (root: string) => ({

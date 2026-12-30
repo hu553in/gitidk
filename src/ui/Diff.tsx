@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import { useShortcut } from "@ui-sdk/react/shortcuts";
 import { canUseWASM, DEFAULT_CODE_VIEW_FILE_METRICS } from "@pierre/diffs";
 import { CodeView, type CodeViewHandle } from "@pierre/diffs/react";
@@ -25,9 +25,9 @@ import {
 import { Images, ZoomPill, type ImageZoom } from "./Images";
 import { Markdown } from "./Markdown";
 import type { ViewerMode } from "./Palette";
-import { api, message } from "./api";
+import { api, message, statusQuery } from "./api";
 import { sidebarFocusTarget, useOperations, type Callbacks } from "./operations";
-import { FileIcon, FileTools, Tool, Problem, StateMark, type FileState } from "./controls";
+import { FileIcon, FileTools, Tool, Loading, Problem, StateMark, type FileState } from "./controls";
 import { fileOf, leaf, parent, singleLineLabel, rev } from "./state";
 
 export type Viewer = {
@@ -124,7 +124,7 @@ const options = {
 } as const;
 
 let patchVersion = 0;
-const versionPatch = (data: Patch) => ({ ...data, version: ++patchVersion });
+const versionPatch = (data: Patch | null) => data && { ...data, version: ++patchVersion };
 
 export function DiffPane({
   fontSize,
@@ -146,8 +146,13 @@ export function DiffPane({
   const actions = useOperations(root, status, callbacks);
   const stage = side === "changes";
   const patch = useQuery({
-    queryKey: ["git", root, "diff", side, file.path, file.code, file.index, file.oldPath, file.dirtyOnly],
-    queryFn: () => api.patch(target),
+    queryKey: ["git", root, "diff", side, file],
+    queryFn: async ({ client, signal }) => {
+      const latest = await client.query(statusQuery(root));
+      const current = fileOf(latest, { root, side, path: file.path });
+      if (signal.aborted || hashKey([current]) !== hashKey([file])) return null;
+      return api.patch(target);
+    },
     select: versionPatch,
     gcTime: 0,
   });
@@ -157,12 +162,7 @@ export function DiffPane({
   const container = useRef<HTMLDivElement>(null);
   const position = useRef(0);
   const returnToCode = useRef(false);
-  useLayoutEffect(() => {
-    if (!returnToCode.current || actions.busy || patch.isPending) return;
-    returnToCode.current = false;
-    if (document.activeElement !== document.body) return;
-    (container.current ?? sidebarFocusTarget(root))?.focus({ preventScroll: true });
-  }, [actions.busy, patch.isPending, root]);
+  const waiting = actions.busy || patch.isPending;
   const parsed = useMemo(() => {
     if (!data?.raw) return;
     try {
@@ -277,7 +277,13 @@ export function DiffPane({
     },
     { allowInInput: false },
   );
-  const blocked = patch.isPending || patch.isError || actions.busy;
+  useLayoutEffect(() => {
+    if (!returnToCode.current || waiting) return;
+    returnToCode.current = false;
+    if (document.activeElement !== document.body) return;
+    (container.current ?? sidebarFocusTarget(root))?.focus({ preventScroll: true });
+  }, [waiting, root]);
+  const blocked = waiting || !data;
   const state: FileState = file.conflict ? "conflict" : side;
   const stateLabel = stateLabels[state];
   const changeKind = changeKinds[file.code];
@@ -359,9 +365,11 @@ export function DiffPane({
             zoom={imageZoom}
             onError={() => setFailedPreview(data.version)}
           />
+        ) : !data ? (
+          <Loading className="diff-note">Loading diff…</Loading>
         ) : !items ? (
           <div className="diff-note" tabIndex={-1} ref={container}>
-            {patch.isPending ? "Loading diff…" : data?.note || "No textual differences."}
+            {data.note || "No textual differences."}
           </div>
         ) : (
           <CodeView<Region>

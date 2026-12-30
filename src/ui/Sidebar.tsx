@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, type MouseEvent, type ReactNode } from "react";
 import {
   Add01Icon,
   MinusSignIcon,
@@ -18,7 +18,17 @@ import {
 import type { Change, Status, Side, Selection } from "../model";
 import { labels } from "../labels";
 import { More } from "./ActionsMenu";
-import { FileTools, Icon, Tool, FileIcon, Problem, StateMark } from "./controls";
+import {
+  FileTools,
+  Icon,
+  Tool,
+  FileIcon,
+  Loading,
+  Problem,
+  StateMark,
+  messageShortcut,
+  useDelayed,
+} from "./controls";
 import { useOperations, useProgress, type Callbacks } from "./operations";
 import {
   leaf,
@@ -27,11 +37,11 @@ import {
   singleLineLabel,
   rev,
   conflicted,
+  batchBlocked,
   type Layout,
   changeTree,
   type TreeEntry,
 } from "./state";
-import { BranchDialog } from "./BranchDialog";
 
 export function Chevron({ open }: { open: boolean }) {
   return (
@@ -55,10 +65,10 @@ type Props = {
   select: (s: Selection) => void;
   draft: string;
   setDraft: (text: string) => void;
+  showBranches: (status: Status) => void;
   callbacks: Callbacks;
 };
 export function Repository(props: Props) {
-  const [branches, setBranches] = useState(false);
   const {
     root,
     parentLabel,
@@ -67,7 +77,8 @@ export function Repository(props: Props) {
     layout: { open },
     toggle,
   } = props;
-  const progress = useProgress(root);
+  const pending = useProgress(root);
+  const progress = useDelayed(!!pending) ? pending : undefined;
   const detached = s?.branch === "(detached)";
   const shortHead = s?.head.slice(0, 8) ?? "";
   const branchName = detached ? `Detached HEAD (${shortHead})` : s?.branch;
@@ -100,7 +111,7 @@ export function Repository(props: Props) {
             type="button"
             className="branch"
             aria-haspopup="dialog"
-            onClick={() => setBranches(true)}
+            onClick={() => props.showBranches(s)}
             aria-label={progress ?? `${branchName} in ${leaf(root)}. Switch or create a branch`}
             title={progress ?? `${branchTitle} · Switch or create a branch`}
           >
@@ -130,13 +141,11 @@ export function Repository(props: Props) {
         </span>
         <More root={root} />
       </div>
-      {branches && s && (
-        <BranchDialog root={root} status={s} callbacks={props.callbacks} close={() => setBranches(false)} />
-      )}
       {open && (
         <div className="repo-body">
           {error && <Problem text={error} onClose={props.dismiss} />}
-          {s ? <Content {...props} status={s} /> : !error && <p className="hint">Loading changes…</p>}
+          {s && <Content {...props} status={s} />}
+          {!s && !error && <Loading className="hint">Loading changes…</Loading>}
         </div>
       )}
     </section>
@@ -176,18 +185,7 @@ function Content({
           disabled={actions.busy}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
-            if (
-              e.key !== "Enter" ||
-              !e.metaKey ||
-              e.ctrlKey ||
-              e.altKey ||
-              e.shiftKey ||
-              e.nativeEvent.isComposing ||
-              e.keyCode === 229
-            )
-              return;
-            e.preventDefault();
-            if (!e.repeat && canCommit) commit();
+            if (messageShortcut(e) && canCommit) commit();
           }}
           placeholder="Commit message"
         />
@@ -234,11 +232,7 @@ function Content({
           <Tool
             icon={staged ? MinusSignIcon : Add01Icon}
             label={(staged ? "Unstage " : "Stage ") + (folder ? "folder " + folder : "all changes")}
-            disabled={
-              actions.busy ||
-              batch.some((f) => f.conflict || f.path.endsWith("/")) ||
-              batch.every((f) => f.dirtyOnly)
-            }
+            disabled={actions.busy || batchBlocked(batch)}
             onClick={() =>
               actions.run({ kind: "files", all: true, root, side, files: batch, revision: rev(s) })
             }

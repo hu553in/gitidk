@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Change, Status } from "./model";
+import type { Change, Revision, Status } from "./model";
 
 const inherited = [
   "DIR",
@@ -23,7 +23,7 @@ export const maxPatch = 5 * 1024 * 1024;
 export async function run(
   root: string,
   args: string[],
-  options: { input?: string; allowOne?: boolean; maxBytes?: number } = {},
+  options: { input?: string; allowOne?: boolean; maxBytes?: number; locale?: string } = {},
 ) {
   const env = { ...process.env };
   for (const key of inherited) delete env["GIT_" + key];
@@ -36,7 +36,7 @@ export async function run(
       GIT_TERMINAL_PROMPT: "0",
       SSH_ASKPASS_REQUIRE: "never",
       GCM_INTERACTIVE: "never",
-      LC_ALL: "C",
+      LC_ALL: options.locale ?? "C",
     },
     stdin: options.input === undefined ? "ignore" : Buffer.from(options.input),
     stdout: "pipe",
@@ -62,7 +62,10 @@ export async function run(
 }
 
 export async function git(root: string, args: string[], input?: string) {
-  const result = await run(root, args, { input });
+  return decodeGit((await run(root, args, { input }))!);
+}
+
+export function decodeGit(result: Uint8Array) {
   try {
     return utf8.decode(result);
   } catch {
@@ -92,6 +95,16 @@ export async function checkRoot(root: string) {
   const top = (await git(root, ["rev-parse", "--show-toplevel"])).replace(/\n$/, "");
   if (!top || realpathSync(top) !== realpathSync(root))
     throw Error("The repository root changed. Remove it from the list, then add it again.");
+}
+
+export async function reviewed(root: string, revision: Revision, checkUpstream = false) {
+  await checkRoot(root);
+  const s = await status(root);
+  if (s.head !== revision.head || s.branch !== revision.branch)
+    throw Error("Repository revision changed. Review the current branch.");
+  if (checkUpstream && s.upstream !== revision.upstream)
+    throw Error("The upstream changed. Review the current branch.");
+  return s;
 }
 
 export async function status(root: string): Promise<Status> {
@@ -156,7 +169,7 @@ export async function status(root: string): Promise<Status> {
       s.staged.push(staged);
     }
     if (xy[1] !== ".") {
-      const change = { ...file, code: xy[1] };
+      const change = { ...file, code: xy[1], index: fields[4] + ":" + fields[7] };
       if (oldPath && "RC".includes(xy[1])) change.oldPath = oldPath;
       if (file.submodule && sub[1] !== "C" && xy[1] === "M") change.dirtyOnly = true;
       s.changes.push(change);

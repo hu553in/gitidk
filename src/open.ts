@@ -1,4 +1,5 @@
-import { dirname, isAbsolute, join } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type { InstalledApp, OpenTarget } from "./model";
 import { checkDirectory, checkPath } from "./repository";
 
@@ -67,10 +68,23 @@ export async function open({ root, path, app, group }: OpenTarget): Promise<void
   }
   if (terminal) checkDirectory(target);
   const child = Bun.spawn(["/usr/bin/open", ...args, target], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined },
     stdin: "ignore",
     stdout: "ignore",
     stderr: "pipe",
   });
   const [err, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
   if (code !== 0) throw Error(err.trim() || "open exited with code " + code);
+}
+
+export async function revealFile(file: string) {
+  const entry = await lstat(file).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!entry) return false;
+  const root = entry.isDirectory()
+    ? await realpath(file)
+    : join(await realpath(dirname(file)), basename(file));
+  await open({ root, app: "Finder" });
+  return true;
 }

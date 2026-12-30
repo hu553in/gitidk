@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "@ui-sdk/react/dialog";
-import { Command, CommandInput, CommandList, CommandItem } from "@ui-sdk/react/command";
+import { Command, CommandInput, CommandList, CommandItem, CommandStatus } from "@ui-sdk/react/command";
 import { GitBranchIcon, GitBranchPlusIcon, Search01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import type { Status } from "../model";
 import { api } from "./api";
-import { Icon, Problem } from "./controls";
+import { Icon, Problem, useDelayed } from "./controls";
 import { useOperations, type Callbacks } from "./operations";
 import { leaf, rev, singleLineLabel } from "./state";
 
@@ -18,20 +18,31 @@ export function BranchDialog({ root, status, callbacks, close }: Props) {
     queryFn: () => api.branches(root),
     gcTime: 0,
   });
-  const { busy, run } = useOperations(root, status, callbacks);
+  const { busy, pending, run, error, dismissError } = useOperations(root, status, callbacks, "dialog");
+  const loading = useDelayed(branches.isPending);
   const revision = rev(status);
   const name = query.trim();
-  const available = branches.isError ? undefined : branches.data;
+  const available = branches.isError ? undefined : branches.data?.names;
   const exact = available?.includes(name);
-  const choices = exact ? [name] : available;
+  const names =
+    available && exact ? [name, ...available.filter((branch) => branch !== name)] : (available ?? []);
+  const items = names.map((branch) => ({
+    value: branch,
+    label: branch,
+    disabled: busy || (branch === status.branch && branch !== name),
+  }));
+  const create = !!(available && name && !exact);
+  if (create) items.push({ value: name, label: name, disabled: busy });
 
   function switchTo(branch: string, create: boolean) {
-    run({ kind: "switch", root, revision, branch, create }, { onSettled: close });
+    if (!create && branch === status.branch) return close();
+    run({ kind: "switch", root, revision, branch, create }, { onSuccess: close });
   }
 
   return (
     <Dialog
       open
+      dismissible={!pending}
       onOpenChange={(open) => {
         if (!open) close();
       }}
@@ -39,44 +50,58 @@ export function BranchDialog({ root, status, callbacks, close }: Props) {
       <DialogBackdrop className="backdrop" />
       <DialogContent className="palette" initialFocus="#branch-input">
         <DialogTitle className="sr-only">Switch branches in {leaf(root)}</DialogTitle>
-        <Command filter="contains" onQueryChange={setQuery}>
+        <Command
+          className="flex min-h-0 flex-col"
+          items={items}
+          filter="contains"
+          query={query}
+          onQueryChange={(value, details) => {
+            if (pending) return details.cancel();
+            if (error) dismissError();
+            setQuery(value);
+          }}
+        >
           <div className="palette-search">
             <Icon icon={Search01Icon} />
             <CommandInput
               id="branch-input"
               aria-label="Find or create a local branch"
               placeholder="Find or create a local branch…"
+              readOnly={pending}
+              spellCheck={false}
+              autoCorrect="off"
             />
             <kbd>esc</kbd>
           </div>
+          {error && <Problem text={error.message} onClose={dismissError} />}
           {branches.error && <Problem text={branches.error.message} />}
-          {branches.isPending && <p className="hint">Loading branches…</p>}
+          <CommandStatus className="dialog-status">
+            {({ count }) => {
+              if (loading) return "Loading branches…";
+              if (error || !available || count > (create ? 1 : 0)) return null;
+              return available.length ? "No matching local branches" : "No local branches";
+            }}
+          </CommandStatus>
           <CommandList className="commands">
-            {choices?.map((branch) => (
-              <CommandItem
-                key={branch}
-                value={branch}
-                label={branch}
-                disabled={busy || branch === status.branch}
-                onSelect={() => switchTo(branch, false)}
-              >
-                <Icon icon={branch === status.branch ? Tick02Icon : GitBranchIcon} />
-                <span className="truncate" title={branch}>
-                  {singleLineLabel(branch)}
-                </span>
-              </CommandItem>
-            ))}
-            {name && available && !exact && (
-              <CommandItem
-                value="create branch"
-                disabled={busy}
-                label={name}
-                onSelect={() => switchTo(name, true)}
-              >
-                <Icon icon={GitBranchPlusIcon} />
-                <span className="truncate">Create and switch to “{singleLineLabel(name)}”</span>
-              </CommandItem>
-            )}
+            {({ items: matches }) =>
+              (matches as typeof items).map((item) => {
+                const branch = item.label;
+                const isNew = create && branch === name;
+                const current = !isNew && branch === status.branch;
+                const label = singleLineLabel(branch);
+                return (
+                  <CommandItem key={item.value} {...item} onSelect={() => switchTo(branch, isNew)}>
+                    <Icon icon={isNew ? GitBranchPlusIcon : current ? Tick02Icon : GitBranchIcon} />
+                    <span className="truncate" title={label}>
+                      {isNew ? `Create and switch to “${label}”` : label}
+                    </span>
+                    {(current || branch === branches.data?.previous) && (
+                      <span className="branch-note">{current ? "Current" : "Previous"}</span>
+                    )}
+                  </CommandItem>
+                );
+              })
+            }
           </CommandList>
         </Command>
       </DialogContent>

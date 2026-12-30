@@ -2,14 +2,7 @@ import { treeFromPaths, type TreeItemData } from "@ui-sdk/core/tree";
 import type { Selection, Status, Change, Fold } from "../model";
 
 export const itemPath = (path: string) => path.replace(/\/$/, "");
-export const singleLineLabel = (text: string) =>
-  text
-    .replace(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/g, "↵")
-    .replaceAll("\t", "⇥")
-    .replace(
-      /\p{Bidi_Control}/gu,
-      (ch) => `⟨U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`,
-    );
+export { singleLineLabel } from "../labels";
 export const leaf = (path: string) => {
   const name = itemPath(path);
   return name.slice(name.lastIndexOf("/") + 1);
@@ -75,8 +68,8 @@ export function afterEdit(
     order.find((f, i) => i > index && remaining.has(f.path)) ?? order.findLast((f) => remaining.has(f.path));
   return next ? { ...sel, path: next.path } : null;
 }
-export function canDiscard(f: Change) {
-  return !f.conflict && !f.submodule && ["M", "D", "?"].includes(f.code);
+export function batchBlocked(files: Change[]) {
+  return files.some((f) => f.conflict || f.path.endsWith("/")) || files.every((f) => f.dirtyOnly);
 }
 
 export function parentLabels(repos: readonly string[]) {

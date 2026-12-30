@@ -1,6 +1,6 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { QueryClientProvider, useIsMutating, useMutation, useQueries, useQuery } from "@tanstack/react-query";
+import { QueryClientProvider, useMutation, useQueries, useQuery } from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
@@ -28,10 +28,12 @@ import {
   sidebarMax,
   sidebarMin,
 } from "../sizing";
-import type { Selection, Workspace, Update, Target } from "../model";
+import type { Action, Selection, Status, Workspace, Update, Target } from "../model";
 import { api, client, send, refresh, signals, statusQuery, message } from "./api";
 import { Repository, Chevron } from "./Sidebar";
 import { ActionsMenu, menuController, More } from "./ActionsMenu";
+import { HistoryDialog, type RepositoryDialog } from "./HistoryDialog";
+import { BranchDialog } from "./BranchDialog";
 import {
   afterEdit,
   dirty,
@@ -44,11 +46,11 @@ import {
   singleLineLabel,
   type Layout,
 } from "./state";
-import { Problem, Tool, Icon } from "./controls";
+import { Problem, Tool, Icon, Loading, useDelayed } from "./controls";
 import { Palette, folds, type PaletteCommand, type ViewerMode } from "./Palette";
 import { DiffPane, type Viewer } from "./Diff";
 import { zoomBlocked } from "./diffView";
-import { sidebarFocusTarget, type Callbacks } from "./operations";
+import { sidebarFocusTarget, usePendingEdit, type Callbacks } from "./operations";
 import "./style.css";
 
 function App() {
@@ -65,7 +67,7 @@ function App() {
         <p>Check the settings file, then reopen GitIDK.</p>
       </div>
     );
-  return q.data ? <WindowUI workspace={q.data} /> : null;
+  return q.data ? <WindowUI workspace={q.data} /> : <Loading className="empty">Loading workspace…</Loading>;
 }
 
 function watchSize(resize: () => void) {
@@ -141,6 +143,13 @@ function Split({
   );
 }
 
+function movedFiles(action: Action | undefined, selected: Selection | null) {
+  if (!selected || (action?.kind !== "files" && action?.kind !== "region")) return;
+  const { root, side } = action.kind === "files" ? action : action.target;
+  if (selected.root !== root || selected.side !== side) return;
+  return action.kind === "files" ? action.files : [action.target.file];
+}
+
 function WindowUI({ workspace }: { workspace: Workspace }) {
   const { repos, view } = workspace;
   const results = useQueries({ queries: repos.map(statusQuery) });
@@ -149,6 +158,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
   const [groups, setGroups] = useState<Record<string, boolean>>({});
   const [errors, setErrors] = useState<Record<string, string | undefined>>({});
   const [palette, setPalette] = useState(false);
+  const [dialog, show] = useState<RepositoryDialog | { mode: "branches"; root: string; status: Status }>();
   const viewer = useRef<Viewer>(undefined);
   const [viewerMode, setViewerMode] = useState<ViewerMode>();
   const setViewer = useCallback((next?: Viewer) => {
@@ -160,7 +170,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const added = useRef(new Set<string>());
   const restoreStatusFocus = useRef(false);
-  const config = useMutation({
+  const settings = useMutation({
     scope: { id: "settings" },
     mutationFn: (change: Update) => api.update(change),
     onSuccess: (next, change) => {
@@ -171,6 +181,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
           added.current.delete(root);
         }
         select((sel) => (sel && removed.has(sel.root) ? null : sel));
+        show((active) => (active && removed.has(active.root) ? undefined : active));
         setErrors((e) => Object.fromEntries(Object.entries(e).filter(([root]) => !removed.has(root))));
       }
       if ("toggle" in change && change.toggle === "hide_clean_repos") added.current.clear();
@@ -184,7 +195,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
     },
     onError: (e) => setNotice(message(e)),
   });
-  const update = config.mutate;
+  const update = settings.mutate;
   const [fontSize, zoomFont] = useReducer(diffFontSize, workspace.fontSize ?? defaultFontSize);
   const lastSize = useRef(fontSize);
   useEffect(() => {
@@ -224,10 +235,14 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
     restoreStatusFocus.current = keyboard;
     select(next);
   }
-  const editing = useIsMutating({ mutationKey: ["edit", selected?.root] }) > 0;
+  const pending = usePendingEdit(selected?.root);
+  const moving = !!movedFiles(pending, selected)?.some((f) => f.path === selected?.path);
+  const committing =
+    selected?.side === "changes" && (pending?.kind === "commit" || pending?.kind === "amend");
   useEffect(() => {
-    if (selectedStatus && !file && !editing) select((current) => (current === selected ? null : current));
-  }, [selected, selectedStatus, file, editing]);
+    if (selectedStatus && !file && !moving && !committing)
+      select((current) => (current === selected ? null : current));
+  }, [selected, selectedStatus, file, moving, committing]);
   useLayoutEffect(() => {
     if (!restoreStatusFocus.current) return;
     restoreStatusFocus.current = false;
@@ -237,15 +252,18 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
   }, [selected]);
 
   const callbacks: Callbacks = {
+    undone: (root, message) => {
+      setDrafts((d) => (d[root]?.trim() ? d : { ...d, [root]: message }));
+      setGroups((g) => ({ ...g, [parent(root)]: false }));
+      setPanels((p) => ({ ...p, [root]: { ...(p[root] ?? folded), open: true, staged: true } }));
+    },
     notify: (root, text) => {
       setErrors((e) => ({ ...e, [root]: text }));
       if (text) setPanels((p) => ({ ...p, [root]: { ...(p[root] ?? folded), open: true } }));
     },
     updated: (action, before, after) => {
-      if (!selected || (action.kind !== "files" && action.kind !== "region")) return;
-      const { root, side } = action.kind === "files" ? action : action.target;
-      if (selected.root !== root || selected.side !== side) return;
-      const files = action.kind === "files" ? action.files : [action.target.file];
+      const files = movedFiles(action, selected);
+      if (!selected || !files) return;
       const next = afterEdit(selected, files, before, after, { tree: view.file_tree });
       select((current) => (current === selected ? next : current));
     },
@@ -288,7 +306,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
         for (const { root, isPending, status } of entries) {
           next[root] = isPending ? pendingLayout : layout(cmd, status);
           if (!isPending) continue;
-          void client.fetchQuery(statusQuery(root)).then(
+          void client.query(statusQuery(root)).then(
             (s) => setPanels((p) => (p[root] === pendingLayout ? { ...p, [root]: layout(cmd, s) } : p)),
             () => {},
           );
@@ -337,7 +355,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                   icon={Add01Icon}
                   label={labels.add}
                   onClick={() => run("add")}
-                  disabled={config.isPending}
+                  disabled={settings.isPending}
                 />
               </div>
             </header>
@@ -399,6 +417,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                             key={root}
                             root={root}
                             parentLabel={repoLabels?.get(root)}
+                            showBranches={(status) => show({ mode: "branches", root, status })}
                             status={status}
                             error={error?.message || errors[root]}
                             dismiss={!error ? () => callbacks.notify(root) : undefined}
@@ -431,6 +450,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                 ))}
               </div>
               <ActionsMenu
+                show={show}
                 repos={repos}
                 notify={setNotice}
                 statusFor={statusFor}
@@ -461,6 +481,8 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                 }}
                 callbacks={callbacks}
               />
+            ) : committing || (selected && moving && selectedStatus?.[selected.side].length) ? (
+              <Loading className="diff-note">Loading diff…</Loading>
             ) : (
               <Empty
                 count={repos.length}
@@ -476,6 +498,23 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
           </ResizablePanel>
         )}
       </Split>
+      {dialog?.mode === "branches" ? (
+        <BranchDialog
+          root={dialog.root}
+          status={statusFor(dialog.root) ?? dialog.status}
+          callbacks={callbacks}
+          close={() => show(undefined)}
+        />
+      ) : (
+        dialog && (
+          <HistoryDialog
+            {...dialog}
+            current={statusFor(dialog.root)}
+            callbacks={callbacks}
+            close={() => show(undefined)}
+          />
+        )
+      )}
       <Palette
         open={palette}
         setOpen={setPalette}
@@ -497,8 +536,8 @@ const emptyTitles = {
 
 function emptyState(count: number, changes: number, loading: boolean, failed: boolean) {
   if (!count) return "add";
-  if (changes) return "select";
   if (loading) return "checking";
+  if (changes) return "select";
   if (failed) return "error";
   return "clean";
 }
@@ -516,10 +555,19 @@ function Empty({
   changes: number;
   add: () => void;
 }) {
-  const state = emptyState(count, changes, loading, failed);
+  const checking = useDelayed(loading);
+  const [last, setLast] = useState<{ count: number; changes: number; failed: boolean }>();
+  useEffect(() => {
+    if (!loading) setLast({ count, changes, failed });
+  }, [loading, count, changes, failed]);
+  if (loading && !checking) {
+    if (!last?.count) return null;
+    ({ count, changes, failed } = last);
+  }
+  const state = emptyState(count, changes, checking, failed);
   const neutral = state === "checking" || state === "error";
   return (
-    <div className="empty">
+    <div className="empty" role={checking ? "status" : undefined}>
       <div className="absolute inset-x-0 top-0 h-12 electrobun-webkit-app-region-drag" />
       <svg
         aria-hidden="true"
@@ -547,7 +595,7 @@ function Empty({
       ) : (
         <p>
           {count} {count === 1 ? "repository" : "repositories"}
-          {changes > 0 && `  ·  ${changes} ${changes === 1 ? "change" : "changes"}`}
+          {!checking && changes > 0 && `  ·  ${changes} ${changes === 1 ? "change" : "changes"}`}
         </p>
       )}
     </div>
@@ -559,7 +607,13 @@ if (import.meta.env.MODE !== "development") {
     const target = event.composedPath()[0];
     if (target instanceof HTMLElement) {
       if (target.isContentEditable || target.closest("input, textarea")) return;
-      if (target.closest("[data-line], .problem pre, .markdown") && window.getSelection()?.toString()) return;
+      if (
+        target.closest(
+          "[data-line], .problem pre, .markdown, .history-details pre, .history-path, .history-tips",
+        ) &&
+        window.getSelection()?.toString()
+      )
+        return;
     }
     event.preventDefault();
   });

@@ -2,13 +2,15 @@ import Electrobun, { BrowserView, BrowserWindow, Screen, ApplicationMenu, Utils 
 import { dlopen } from "bun:ffi";
 import pLimit from "p-limit";
 import { homedir } from "node:os";
-import { status, branches, commitHash, patch, edit } from "./git";
+import { status, branchChoices, reviewPush, commitHash, patch, edit } from "./git";
+import { history, historyPage, details } from "./history";
+import { lastCommit } from "./rewrite";
 import { discard } from "./discard";
 import { readMarkdownImages } from "./images";
 import { labels } from "./labels";
 import { externalURL } from "./media";
-import { installedApps, open } from "./open";
-import { findRoot, loadWorkspace, saveWorkspace, observe } from "./workspace";
+import { installedApps, open, revealFile } from "./open";
+import { settingsPath, findRoot, loadWorkspace, saveWorkspace, observe } from "./workspace";
 import { clampSidebar, diffFontSize, windowMinHeight, windowMinWidth } from "./sizing";
 import type { Bridge, Action, Update, Workspace, Command } from "./model";
 
@@ -99,9 +101,33 @@ function menu() {
     },
     {
       label: "Help",
-      submenu: [{ label: "GitHub repository", action: "github" }],
+      submenu: [
+        { label: "GitHub repository", action: "github" },
+        { label: "Reveal settings file in Finder", action: "revealSettings" },
+      ],
     },
   ]);
+}
+
+async function revealSettings() {
+  try {
+    if (await revealFile(settingsPath)) return;
+    await Utils.showMessageBox({
+      type: "info",
+      title: "GitIDK",
+      message: "No settings file yet",
+      detail: `GitIDK creates this file when you add a repository or change a view setting.\n\n${settingsPath}`,
+      buttons: ["OK"],
+    });
+  } catch (error) {
+    await Utils.showMessageBox({
+      type: "warning",
+      title: "GitIDK",
+      message: "Could not reveal the settings file in Finder",
+      detail: error instanceof Error ? error.message : String(error),
+      buttons: ["OK"],
+    });
+  }
 }
 
 async function write<T>(keys: (string | symbol)[], run: () => Promise<T>) {
@@ -161,28 +187,32 @@ async function changeWorkspace(update: Update) {
   return workspace;
 }
 
+async function confirm(label: string, message: string) {
+  const { response } = await Utils.showMessageBox({
+    type: "warning",
+    title: "GitIDK",
+    message,
+    buttons: ["Cancel", label],
+    cancelId: 0,
+    defaultId: 0,
+  });
+  return response === 1;
+}
+
 function perform(action: Action) {
-  const root = registered("root" in action ? action.root : action.target.root);
+  const root = registered(
+    action.kind === "discard" || action.kind === "region" ? action.target.root : action.root,
+  );
   return write([root], async () => {
-    if (action.kind !== "discard")
-      return edit(action, () => {
-        writes.set(root, "transfer");
-      });
-    await discard(
-      action,
-      async (label, message) => {
-        const { response } = await Utils.showMessageBox({
-          type: "warning",
-          title: "GitIDK",
-          message,
-          buttons: ["Cancel", label],
-          cancelId: 0,
-          defaultId: 0,
-        });
-        return response === 1;
-      },
-      Utils.moveToTrash,
-    );
+    if (action.kind !== "discard" && action.kind !== "discardTracked")
+      return edit(
+        action,
+        () => {
+          writes.set(root, "transfer");
+        },
+        confirm,
+      );
+    await discard(action, confirm, Utils.moveToTrash);
     return undefined;
   });
 }
@@ -210,7 +240,13 @@ const rpc = BrowserView.defineRPC<Bridge>({
           }
           return status(root);
         }),
-      branches: (root) => branches(registered(root)),
+      branches: (root) => branchChoices(registered(root)),
+      reviewPush: ({ root, revision }) => reviewPush(registered(root), revision),
+      history: ({ root, revision }) => history(registered(root), revision),
+      historyPage: ({ root, history, filter, offset, search }) =>
+        historyPage(registered(root), history, filter, offset, search),
+      details: ({ root, oid }) => details(registered(root), oid),
+      lastCommit: ({ root, revision }) => lastCommit(registered(root), revision),
       copyHash: async ({ root, short }) => {
         Utils.clipboardWriteText(await commitHash(registered(root), short));
       },
@@ -247,6 +283,7 @@ Electrobun.events.on("before-quit", (event) => {
 });
 Electrobun.events.on("application-menu-clicked", ({ data: { action } }) => {
   if (action === "github") Utils.openExternal("https://github.com/hu553in/gitidk");
+  else if (action === "revealSettings") void revealSettings();
   else rpc.send.command(action as Command);
 });
 menu();

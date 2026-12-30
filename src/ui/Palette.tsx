@@ -117,6 +117,7 @@ export function Palette({
       <DialogContent className="palette" initialFocus="#command-input">
         <DialogTitle className="sr-only">Commands</DialogTitle>
         <Menu
+          className="flex min-h-0 flex-col"
           items={items}
           onAction={(id) => {
             setOpen(false);
@@ -125,10 +126,16 @@ export function Palette({
         >
           <div className="palette-search">
             <Icon icon={Search01Icon} />
-            <CommandInput id="command-input" aria-label="Search commands" placeholder="Search commands…" />
+            <CommandInput
+              id="command-input"
+              aria-label="Search commands"
+              placeholder="Search commands…"
+              spellCheck={false}
+              autoCorrect="off"
+            />
             <kbd>esc</kbd>
           </div>
-          <CommandEmpty className="hint">No matching commands</CommandEmpty>
+          <CommandEmpty className="dialog-status">No matching commands</CommandEmpty>
           <CommandList className="commands">
             {({ items: matches }) =>
               (matches as typeof items).map(({ icon, ...item }) => (

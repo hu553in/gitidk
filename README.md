@@ -55,6 +55,7 @@ Press **⌘F** to search the open text diff, including removed lines and collaps
 Diffs start in a unified view with horizontal scrolling. Use **⌘K** or the **View** menu to turn on **Wrap long lines in diffs** or **Show diffs side by side**. GitIDK remembers both settings independently. In side-by-side view, Find counts matches on unchanged lines once per column. If the pane gets too narrow for two columns, GitIDK switches to a unified view until you widen it again.
 
 - In the sidebar, **+** stages changes and **−** unstages them. Each button acts on its file, folder, or section. Folder actions include collapsed subfolders in the same section.
+- When tracked and untracked changes appear together, choose **… → Stage tracked changes** on the repository to leave new files out.
 - In the diff gutter, one **+** or **−** button appears on the first changed line of each block. The button acts on the whole block.
 
 After you stage or unstage a change, the diff stays open as long as the file has changes in that section. Otherwise, GitIDK opens the next file in the same section, or the previous file if you reached the end. When the section is empty, the diff closes. Click **×** in the header to close it at any time.
@@ -111,9 +112,11 @@ GitIDK cannot undo a discard. For a tracked file, **Discard unstaged changes** r
 
 GitIDK checks the file and index again after you confirm. Another process can still save the file between that check and the Git operation.
 
+To restore several files at once, choose **… → Discard unstaged tracked changes…** on the repository. Check the file count before you confirm. This restores modified and deleted regular files from the index. It keeps staged changes and skips untracked files, ignored files, symbolic links, submodules, conflicts, and intent-to-add entries. GitIDK also skips deleted files if another file or directory blocks their path.
+
 ## Commit and push
 
-**Commit** includes only staged changes. In the message field, press **Enter** for a new line or **⌘Enter** to commit without pushing. GitIDK clears any remaining drafts when you close the app.
+**Commit** includes only staged changes. In the message field, press **Enter** for a new line or **⌘Enter** to commit without pushing. GitIDK writes new and edited commit messages in UTF-8 and clears any remaining drafts when you close the app.
 
 **Commit + push** and **Push** require an upstream branch with the same name as the local branch. Use the terminal for the first push or a custom destination. GitIDK does not automatically push tags or submodules.
 
@@ -123,13 +126,32 @@ GitIDK runs one write operation at a time per repository. Other repositories rem
 
 ## Work with branches and remotes
 
-Click the branch name to switch to another local branch. To create a branch at the current `HEAD`, enter a new name and choose **Create and switch to**. Git carries over compatible local changes and stops if switching would overwrite them.
+Click the branch name to switch to another local branch. If the last checkout in Git’s reflog points to another local branch, it appears first with a **Previous** hint. To create a branch at the current `HEAD`, enter a new name and choose **Create and switch to**. Git carries over compatible local changes and stops if switching would overwrite them.
 
 The **…** menu next to the branch name contains these actions.
 
 - **Fetch** updates remote-tracking branches and the ahead and behind counts. It leaves your working files alone. GitIDK does not fetch in the background, so the counts reflect the last known remote state.
 - **Pull (fast-forward only)** advances the current branch to its upstream without a merge commit, rebase, or automatic stash. Git stops if the histories have diverged. Use the terminal if the branch name contains `=` or `branch.<name>.mergeOptions` has a nonempty value.
 - **Copy commit hash** copies the current commit ID. Choose **Short** for Git's abbreviation or **Full** for the complete ID.
+
+### Review commit history
+
+Choose **… → Commit history…**. **All** follows the current commit and its ancestors. **Outgoing** shows commits only on your side of the upstream comparison. **Incoming** shows commits only on the upstream side. GitIDK uses local refs and keeps both tips fixed while you scroll. To refresh the comparison, close the dialog, fetch, and reopen it.
+
+Press **⌘F** in history to search commit subjects and bodies across the entire selected range. Git matches literal text and ignores case. Counts still show the full ranges. Press **Esc** in the field to clear the search. Use **↓** and **↑** to move between commits, then **Enter** to expand or collapse one. Force push review always shows the unfiltered incoming history.
+
+Expand a commit to read its message and changed paths. A merge shows changes against its first parent. A root commit shows all added files. If Git’s path list exceeds 1 MiB, the message stays available and GitIDK leaves the list to the terminal. Copy the short hash, full hash, or full message, or choose **Create branch…** to make a local branch at that commit. Your current branch stays checked out. The new branch has no upstream.
+
+### Correct the last commit
+
+Use the repository’s **…** menu or expand **HEAD** in history. Finish any Git operation first. Both actions need a local branch and refuse a shallow boundary.
+
+- **Undo last commit…** moves the branch to the commit’s only parent. The changes combine with any staged work. Your working files stay intact. GitIDK opens **Staged changes** and restores the commit message if the draft is empty. Root and merge commits cannot be undone here.
+- **Edit last commit message…** opens the full message in a separate editor. Choose **Save message** or press **⌘Enter** to save. You can edit root, merge, and empty commits. Git runs your commit hooks and honors signing settings. Staged work and your regular draft stay separate.
+
+Both actions rewrite local history. Neither pushes. The publication warning uses known remote branches, so it can miss commits published since your last fetch.
+
+**Force push (with lease)…** can remove commits from the remote branch, even when **Outgoing** is empty after an undo. Review **Incoming** and coordinate with anyone using that branch. Check the destination and commit IDs before confirming. GitIDK requires a matching fetch and push destination and the exact reviewed upstream commit. Shallow clones need the full history before GitIDK can review a force push. If the remote moved, fetch and review again.
 
 ## Open files and copy paths
 
@@ -141,4 +163,4 @@ Choose **… → Open in Terminal** on a repository, folder, or group. GitIDK us
 
 ## Settings
 
-GitIDK stores the repository list and view settings in `~/Library/Application Support/GitIDK/repos.json`. Set `GITIDK_CONFIG_PATH` to use a separate settings file. If GitIDK cannot read your settings, it leaves the file untouched. Fix the file and reopen the app.
+GitIDK stores the repository list and view settings in `~/Library/Application Support/GitIDK/settings.json`. Set `GITIDK_SETTINGS_PATH` to use a separate settings file. Choose **Help → Reveal settings file in Finder** to locate the active file. If GitIDK cannot read your settings, it leaves the file untouched. Fix the file and reopen the app.

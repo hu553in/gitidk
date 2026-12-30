@@ -1,10 +1,12 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { CommitResult, Edit, Revision, Status } from "./model";
-import { checkPath, checkRoot, configValues, git, status } from "./repository";
+import type { CommitResult, Confirm, Edit, PushReview, Revision, Status } from "./model";
+import { checkPath, checkRoot, configValues, git, reviewed, status } from "./repository";
 import { editRegion } from "./patch";
 import { labels } from "./labels";
+import { checkOid, history } from "./history";
+import { amend, undo } from "./rewrite";
 
 export { git, status } from "./repository";
 export { patch } from "./patch";
@@ -20,14 +22,23 @@ export async function commitHash(root: string, short: boolean) {
   return (await git(root, ["rev-parse", short ? "--short" : "--verify", "HEAD"])).trim();
 }
 
-async function reviewed(root: string, revision: Revision, checkUpstream = false) {
-  await checkRoot(root);
-  const s = await status(root);
-  if (s.head !== revision.head || s.branch !== revision.branch)
-    throw Error("Repository revision changed. Review the current branch.");
-  if (checkUpstream && s.upstream !== revision.upstream)
-    throw Error("The upstream changed. Review the current branch.");
-  return s;
+export async function branchChoices(root: string) {
+  const names = await branches(root);
+  const previous = await git(root, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    "--symbolic-full-name",
+    "@{-1}",
+  ]).catch(() => "");
+  const name = previous.replace(/\n$/, "").replace(/^refs\/heads\//, "");
+  if (
+    !previous.startsWith("refs/heads/") ||
+    !names.includes(name) ||
+    name === (await git(root, ["branch", "--show-current"])).replace(/\n$/, "")
+  )
+    return { names };
+  return { names: [name, ...names.filter((branch) => branch !== name)], previous: name };
 }
 
 async function editFiles(action: Extract<Edit, { kind: "files" }>, s: Status) {
@@ -89,7 +100,7 @@ async function commit(action: Extract<Edit, { kind: "commit" }>, s: Status): Pro
     throw Error("Staged content changed. Review the index again.");
   if (s.changes.some((f) => f.conflict)) throw Error("Resolve conflicts before committing.");
   const expectedTree = (await git(root, ["write-tree"])).trim();
-  await git(root, ["commit", "-F", "-"], message);
+  await git(root, ["-c", "i18n.commitEncoding=UTF-8", "commit", "-F", "-"], message);
   try {
     const after = await status(root);
     const [tree, parent] = (await git(root, ["show", "-s", "--format=%T %P", after.head])).trim().split(" ");
@@ -134,8 +145,8 @@ async function pull(root: string, s: Status) {
   ]);
 }
 
-async function switchBranch(action: Extract<Edit, { kind: "switch" }>) {
-  const { root, branch, create } = action;
+async function changeBranch(action: Extract<Edit, { kind: "switch" | "branch" }>) {
+  const { root, branch } = action;
   if (
     !branch ||
     branch.startsWith("-") ||
@@ -145,11 +156,30 @@ async function switchBranch(action: Extract<Edit, { kind: "switch" }>) {
     branch.includes("@{")
   )
     throw Error("Invalid branch name.");
+  if (action.kind === "branch") {
+    checkOid(action.oid);
+    if ((await configValues(root, "branch." + branch + ".merge")).length)
+      throw Error("That name already has upstream settings. Choose another branch name.");
+    await git(root, [
+      "--no-lazy-fetch",
+      "branch",
+      "--no-track",
+      "--no-recurse-submodules",
+      "--",
+      branch,
+      action.oid + "^{commit}",
+    ]);
+    return;
+  }
   const args = ["switch", "--no-overwrite-ignore", "--no-recurse-submodules", "--no-guess"];
-  await git(root, create ? [...args, "-c", branch] : [...args, "--", branch]);
+  await git(root, action.create ? [...args, "-c", branch] : [...args, "--", branch]);
 }
 
-export async function edit(action: Edit, onTransfer?: () => void): Promise<CommitResult | undefined> {
+export async function edit(
+  action: Edit,
+  onTransfer?: () => void,
+  confirm: Confirm = async () => false,
+): Promise<CommitResult | undefined> {
   if (action.kind === "files" && !action.files.length) return;
   if (action.kind === "push") {
     onTransfer?.();
@@ -157,9 +187,17 @@ export async function edit(action: Edit, onTransfer?: () => void): Promise<Commi
     return;
   }
   const root = action.kind === "region" ? action.target.root : action.root;
-  const checkUpstream = action.kind === "pull" || (action.kind === "commit" && action.push);
+  const checkUpstream =
+    action.kind === "pull" || action.kind === "forcePush" || (action.kind === "commit" && action.push);
   const s = await reviewed(root, action.revision, checkUpstream);
   switch (action.kind) {
+    case "undo":
+      return undo(root, s, confirm);
+    case "amend":
+      return amend(action, s);
+    case "forcePush":
+      await forcePush(root, s, action.lease, onTransfer);
+      return;
     case "files":
       await editFiles(action, s);
       return;
@@ -184,7 +222,8 @@ export async function edit(action: Edit, onTransfer?: () => void): Promise<Commi
       await pull(action.root, s);
       return;
     case "switch":
-      await switchBranch(action);
+    case "branch":
+      await changeBranch(action);
       return;
     case "region": {
       const { side, file } = action.target;
@@ -212,7 +251,8 @@ async function preparePush(root: string, { branch, head, upstream }: Revision) {
   const merges = await configValues(root, "branch." + branch + ".merge");
   if (merges.length !== 1 || merges[0] !== ref) unsupported(labels.upstreamMismatch);
   const urls = await git(root, ["remote", "get-url", "--push", "--all", "--", remote]);
-  if (!urls.trim() || urls.trimEnd().includes("\n")) unsupported("Expected one destination in push URLs");
+  if (!urls.trim() || urls.replace(/\n$/, "").includes("\n"))
+    unsupported("Expected one destination in push URLs");
 
   const config = (key: string) => configValues(root, key);
   async function enabled(key: string) {
@@ -232,11 +272,69 @@ async function preparePush(root: string, { branch, head, upstream }: Revision) {
     recurse === undefined
       ? await enabled("submodule.recurse")
       : recurse === "check" || recurse === "on-demand";
-  const [up, dest] = (await git(root, ["rev-parse", "--symbolic-full-name", "@{upstream}", "@{push}"]))
-    .trim()
-    .split("\n");
+  const [up, dest] = (await git(root, ["rev-parse", "--symbolic-full-name", "@{upstream}", "@{push}"])).split(
+    "\n",
+  );
   if (!up || up !== dest) unsupported("Push destination differs from upstream");
-  return { remote, ref, urls, check };
+  return { remote, ref, urls, check, up };
+}
+
+async function prepareLease(root: string, revision: Revision) {
+  if ((await git(root, ["rev-parse", "--is-shallow-repository"])).trim() === "true")
+    throw Error("Cannot review all incoming commits in a shallow clone. Fetch the full history first.");
+  const plan = await preparePush(root, revision);
+  const fetchUrl = await git(root, ["remote", "get-url", "--all", "--", plan.remote]).catch(() => "");
+  if (
+    plan.up !== "refs/remotes/" + plan.remote + "/" + revision.branch ||
+    fetchUrl !== plan.urls ||
+    /[:@\s]/.test(plan.remote)
+  )
+    unsupported("Expected a matching fetch and push destination");
+  const receivePack = await configValues(root, "remote." + plan.remote + ".receivepack");
+  const snapshot = await history(root, revision);
+  if (!snapshot.upstream?.behind) throw Error("No known upstream commits to replace. Use Push or Fetch.");
+  const { upstream } = snapshot;
+  const lease = Bun.SHA256.hash(
+    JSON.stringify([root, plan, receivePack, upstream.oid, snapshot.head]),
+    "hex",
+  );
+  return { ...plan, head: snapshot.head, upstream, lease };
+}
+
+export async function reviewPush(root: string, revision: Revision): Promise<PushReview> {
+  const { head, upstream, lease, remote, ref } = await prepareLease(root, revision);
+  return { head, upstream, lease, remote, ref };
+}
+
+function pushCommit(
+  root: string,
+  head: string,
+  plan: Awaited<ReturnType<typeof preparePush>>,
+  lease?: string,
+) {
+  return git(root, [
+    "push",
+    "--porcelain",
+    "--no-follow-tags",
+    plan.check ? "--recurse-submodules=check" : "--no-recurse-submodules",
+    ...(lease ? ["--force-with-lease=" + plan.ref + ":" + lease] : []),
+    "--",
+    plan.remote,
+    head + "^{commit}:" + plan.ref,
+  ]);
+}
+
+async function forcePush(root: string, s: Status, key: string, onTransfer?: () => void) {
+  const plan = await prepareLease(root, s);
+  if (key !== plan.lease) throw Error("Destination or upstream changed. Review before pushing.");
+  onTransfer?.();
+  const result = await pushCommit(root, plan.head, plan, plan.upstream.oid).catch((error: Error) => {
+    const reason = error.message.replaceAll(plan.urls.replace(/\n$/, ""), () => plan.remote);
+    throw Error(
+      "Force push failed. " + reason + "\nIf the remote branch changed, use Fetch and review it again.",
+    );
+  });
+  if (!result.includes("\n+\t")) throw Error("The remote branch changed. Fetch and review its history.");
 }
 
 export async function push(
@@ -248,13 +346,5 @@ export async function push(
   const plan = await preparePush(root, current);
   if (expected && !isDeepStrictEqual(plan, expected))
     throw Error("Push settings changed. Review the destination before pushing.");
-  await git(root, [
-    "push",
-    "--porcelain",
-    "--no-follow-tags",
-    plan.check ? "--recurse-submodules=check" : "--no-recurse-submodules",
-    "--",
-    plan.remote,
-    current.head + ":" + plan.ref,
-  ]);
+  await pushCommit(root, current.head, plan);
 }

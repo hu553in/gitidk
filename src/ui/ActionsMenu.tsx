@@ -19,17 +19,23 @@ import {
   Download01Icon,
   FolderRemoveIcon,
   GitCommitIcon,
+  HistoryIcon,
+  Edit02Icon,
+  Undo02Icon,
+  Upload01Icon,
+  Add01Icon,
   MoreHorizontalIcon,
   RefreshIcon,
   TerminalIcon,
   VisualStudioCodeIcon,
 } from "@hugeicons/core-free-icons";
-import type { OpenTarget, Status, Terminal } from "../model";
+import { trackedDiscardCandidate, type OpenTarget, type Status, type Terminal } from "../model";
 import { labels } from "../labels";
 import { api, message, refresh, send } from "./api";
 import { Icon, type Glyph } from "./controls";
 import { useOperations, type Callbacks } from "./operations";
-import { leaf, parent, rev } from "./state";
+import { batchBlocked, leaf, parent, rev } from "./state";
+import type { RepositoryDialog } from "./HistoryDialog";
 
 type Subject = { group: string } | { root: string; path?: string; folder?: true };
 
@@ -74,6 +80,7 @@ function CopyMenu({
 }
 
 type Props = {
+  show: (dialog: RepositoryDialog) => void;
   repos: string[];
   statusFor: (root: string) => Status | undefined;
   remove: (roots: string[]) => void;
@@ -81,7 +88,7 @@ type Props = {
   callbacks: Callbacks;
 };
 
-export function ActionsMenu({ repos, statusFor, remove, notify, callbacks }: Props) {
+export function ActionsMenu({ repos, statusFor, remove, notify, callbacks, show }: Props) {
   const { data: apps = [] } = useQuery({ queryKey: ["installedApps"], queryFn: () => api.installedApps() });
   const editors = apps.filter((name) => name !== "Rex");
   const terminals: Terminal[] = apps.includes("Rex") ? ["Terminal", "Rex"] : ["Terminal"];
@@ -126,7 +133,7 @@ export function ActionsMenu({ repos, statusFor, remove, notify, callbacks }: Pro
                   <Icon icon={RefreshIcon} />
                   {labels.refreshRepo}
                 </MenuItem>
-                {status && <GitItems root={root} status={status} callbacks={callbacks} />}
+                {status && <GitItems root={root} status={status} callbacks={callbacks} show={show} />}
                 <MenuSeparator />
               </>
             )}
@@ -184,11 +191,57 @@ export function ActionsMenu({ repos, statusFor, remove, notify, callbacks }: Pro
   );
 }
 
-function GitItems({ root, status, callbacks }: { root: string; status: Status; callbacks: Callbacks }) {
+function GitItems({
+  root,
+  status,
+  callbacks,
+  show,
+}: Pick<Props, "show" | "callbacks"> & { root: string; status: Status }) {
   const { busy, run } = useOperations(root, status, callbacks);
   const revision = rev(status);
+  const attached = status.head !== "(initial)" && status.branch !== "(detached)";
+  const tracked = status.changes.filter((f) => f.code !== "?");
+  const mixed = tracked.length > 0 && tracked.length < status.changes.length;
+  const ordinary = tracked.filter(trackedDiscardCandidate);
   return (
     <>
+      <MenuItem onSelect={() => show({ root, status, mode: "history" })}>
+        <Icon icon={HistoryIcon} />
+        Commit history…
+      </MenuItem>
+      {attached && (
+        <>
+          <MenuItem disabled={busy} onSelect={() => show({ root, status, mode: "amend" })}>
+            <Icon icon={Edit02Icon} />
+            Edit last commit message…
+          </MenuItem>
+          <MenuItem disabled={busy} onSelect={() => run({ kind: "undo", root, revision })}>
+            <Icon icon={Undo02Icon} />
+            Undo last commit…
+          </MenuItem>
+        </>
+      )}
+      {(mixed || !!ordinary.length) && <MenuSeparator />}
+      {mixed && (
+        <MenuItem
+          disabled={busy || batchBlocked(tracked)}
+          onSelect={() => run({ kind: "files", root, revision, side: "changes", all: true, files: tracked })}
+        >
+          <Icon icon={Add01Icon} />
+          Stage tracked changes
+        </MenuItem>
+      )}
+      {!!ordinary.length && (
+        <MenuItem
+          destructive
+          disabled={busy}
+          onSelect={() => run({ kind: "discardTracked", root, revision, files: ordinary })}
+        >
+          <Icon icon={Undo02Icon} />
+          Discard unstaged tracked changes…
+        </MenuItem>
+      )}
+      <MenuSeparator />
       <MenuItem disabled={busy} onSelect={() => run({ kind: "fetch", root, revision })}>
         <Icon icon={CloudDownloadIcon} />
         Fetch
@@ -201,6 +254,12 @@ function GitItems({ root, status, callbacks }: { root: string; status: Status; c
         <Icon icon={Download01Icon} />
         Pull (fast-forward only)
       </MenuItem>
+      {attached && status.behind > 0 && status.upstream?.endsWith("/" + status.branch) && (
+        <MenuItem destructive disabled={busy} onSelect={() => show({ root, status, mode: "force" })}>
+          <Icon icon={Upload01Icon} />
+          Force push (with lease)…
+        </MenuItem>
+      )}
     </>
   );
 }

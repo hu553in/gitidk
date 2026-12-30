@@ -4,6 +4,7 @@ import { api, client, message, refresh, statusQuery } from "./api";
 import { rev } from "./state";
 
 export interface Callbacks {
+  undone: (root: string, message: string) => void;
   updated: (action: Action, before: Status, after: Status) => void;
   notify: (root: string, text?: string) => void;
 }
@@ -14,13 +15,22 @@ const progress: Partial<Record<Action["kind"], string>> = {
   push: "Pushing…",
   commit: "Committing…",
   switch: "Switching branches…",
+  branch: "Creating branch…",
+  undo: "Undoing last commit…",
+  amend: "Editing commit message…",
+  forcePush: "Pushing with lease…",
+  discardTracked: "Discarding changes…",
 };
 
-export function useProgress(root: string) {
+export function usePendingEdit(root: string | undefined) {
   const [pending] = useMutationState<MutationState<unknown, Error, Action>>({
     filters: { mutationKey: ["edit", root], status: "pending" },
   });
-  const action = pending?.variables;
+  return pending?.variables;
+}
+
+export function useProgress(root: string) {
+  const action = usePendingEdit(root);
   if (action?.kind === "commit" && action.push) return "Committing and pushing…";
   return action && progress[action.kind];
 }
@@ -51,7 +61,12 @@ function keyboardFocus(root: string) {
   };
 }
 
-export function useOperations(root: string, status: Status, { updated, notify }: Callbacks) {
+export function useOperations(
+  root: string,
+  status: Status,
+  { updated, notify, undone }: Callbacks,
+  errors: "sidebar" | "dialog" = "sidebar",
+) {
   const key = ["edit", root];
   const busy = useIsMutating({ mutationKey: key }) > 0;
   const revision = rev(status);
@@ -64,8 +79,9 @@ export function useOperations(root: string, status: Status, { updated, notify }:
       notify(root);
       return { status, updated, restoreFocus };
     },
-    onError: (e) => notify(root, message(e)),
+    onError: errors === "sidebar" ? (e) => notify(root, message(e)) : undefined,
     onSettled: async (result, error, action, before) => {
+      if (result?.draft !== undefined) undone(root, result.draft);
       if (result?.warning) notify(root, result.warning);
       await refresh(root);
       const state = client.getQueryState<Status>(statusQuery(root).queryKey);
@@ -86,6 +102,9 @@ export function useOperations(root: string, status: Status, { updated, notify }:
   }
   return {
     busy,
+    pending: edit.isPending,
+    error: edit.error,
+    dismissError: edit.reset,
     commit,
     push: () => edit.mutate({ kind: "push", root, revision }),
     run: edit.mutate,
