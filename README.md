@@ -278,7 +278,7 @@ toolchain versions. The image preview tests require Git 2.51 or later on `PATH`.
 Install the check tools, dependencies and Git hooks.
 
 ```bash
-brew install actionlint clang-format cocogitto
+brew install actionlint clang-format cocogitto shellcheck
 bun ci
 bun run dev
 ```
@@ -299,6 +299,9 @@ open build/stable-macos-arm64/GitIDK.app
 ```
 
 ### Releases
+
+Configure Git to sign commits with a key GitHub recognizes. You need permission to push to `main`
+and create `v*` tags.
 
 From a clean `main` checkout tracking `origin/main`, run:
 

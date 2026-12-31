@@ -25,5 +25,5 @@
     },
     "types": ["bun", "vite/client"]
   },
-  "include": ["src", "tests", "*.config.ts"]
+  "include": ["scripts", "src", "tests", "*.config.ts"]
 }

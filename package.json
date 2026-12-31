@@ -10,7 +10,7 @@
   "scripts": {
     "build": "bun build:web && electrobun build --env=stable && plutil -replace LSMinimumSystemVersion -string 14.0 build/stable-macos-*/GitIDK.app/Contents/Info.plist && codesign --force --deep --sign - build/stable-macos-*/GitIDK.app && codesign --verify --deep --strict build/stable-macos-*/GitIDK.app",
     "build:native": "electrobun prepare && clang -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -Werror -dynamiclib -framework AppKit src/window.m -o .hutch/window.dylib",
-    "build:web": "bun build:native && vite build --logLevel warn",
+    "build:web": "bun build:native && bun scripts/notices.ts && vite build --logLevel warn",
     "check:all": "bun check:static && bun check:vulns && bun test --coverage && bun run build",
     "check:fix": "bun lint:fix && bun check:all",
     "check:static": "bun lint && lefthook validate && actionlint && bun check && knip",
@@ -40,6 +40,7 @@
     "p-limit": "^7.3.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "tailwindcss": "4.3.5",
     "write-file-atomic": "8.0.0"
   },
   "devDependencies": {
@@ -51,7 +52,6 @@
     "knip": "^6.59.0",
     "lefthook": "^2.3.3",
     "release-it": "^21.3.0",
-    "tailwindcss": "4.3.5",
     "vite": "8.4.6"
   },
   "engines": {
