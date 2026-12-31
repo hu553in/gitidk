@@ -642,7 +642,7 @@ kbd {
   border-radius: var(--radius-md);
   background: var(--hover);
 }
-.file-header button.state-mark:hover {
+.file-header button.state-mark:hover:enabled {
   background: var(--hover-strong);
 }
 .header-tools,

@@ -137,11 +137,13 @@ export function StateMark({
   title,
   label,
   onClick,
+  disabled,
 }: {
   state: FileState;
   title: string;
   label?: string;
   onClick?: ComponentProps<'button'>['onClick'];
+  disabled?: boolean;
 }) {
   const props = { 'data-state': state, title, 'aria-label': title };
   const content = (
@@ -159,6 +161,7 @@ export function StateMark({
         className='state-mark electrobun-webkit-app-region-no-drag'
         {...props}
         onClick={onClick}
+        disabled={disabled}
       >
         {content}
       </button>

@@ -8,7 +8,6 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -19,7 +18,7 @@ import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 
 import { labels } from '../labels';
-import type { Action, Selection, Status, Target, Update, Workspace } from '../model';
+import type { Action, Selection, Status, Update, Workspace } from '../model';
 import {
   clampSidebar,
   defaultFontSize,
@@ -183,7 +182,6 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
   const [notice, setNotice] = useState('');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [added, setAdded] = useState(new Set<string>());
-  const restoreStatusFocus = useRef(false);
   const settings = useMutation({
     scope: { id: 'settings' },
     mutationFn: (change: Update) => api.update(change),
@@ -240,15 +238,12 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
   const newlyHidden = entries.some(entry => added.has(entry.root) && !isVisible(entry));
   const statusFor = (root: string) => entries[repos.indexOf(root)]?.status;
   const selectedStatus = selected && statusFor(selected.root);
-  const file = selected && selectedStatus && fileOf(selectedStatus, selected);
-  const target: Target | undefined =
-    selected && file ? { root: selected.root, side: selected.side, file } : undefined;
-  function switchSide(next: Selection, keyboard: boolean) {
+  const file = selected && selectedStatus ? fileOf(selectedStatus, selected) : undefined;
+  function switchSide(next: Selection) {
     const { root, side } = next;
     const group = parent(root);
     if (view.group_by_parent && groups[group]) setGroups(g => ({ ...g, [group]: false }));
     setPanels(p => ({ ...p, [root]: { ...(p[root] ?? folded), open: true, [side]: true } }));
-    restoreStatusFocus.current = keyboard;
     select(next);
   }
   const pending = usePendingEdit(selected?.root);
@@ -256,14 +251,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
   const committing =
     selected?.side === 'changes' && (pending?.kind === 'commit' || pending?.kind === 'amend');
   if (selectedStatus && !file && !moving && !committing) select(null);
-  useLayoutEffect(() => {
-    const restore = restoreStatusFocus.current;
-    restoreStatusFocus.current = false;
-    if (!selected || !restore) return;
-    document
-      .querySelector<HTMLButtonElement>('.file-header button.state-mark')
-      ?.focus({ preventScroll: true });
-  }, [selected]);
+  const advancing = moving && !!selected && (selectedStatus?.[selected.side].length ?? 0) > 0;
 
   const callbacks: Callbacks = {
     undone: (root, draft) => {
@@ -485,11 +473,11 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
         </ResizablePanel>
         {wide => (
           <ResizablePanel className='detail' minSize={`${diffMin}px`}>
-            {target && selectedStatus ? (
+            {selected && (file || committing || advancing) ? (
               <DiffPane
-                key={JSON.stringify(selected)}
-                target={target}
-                status={selectedStatus}
+                selected={selected}
+                file={file}
+                statusFor={statusFor}
                 fontSize={fontSize}
                 zoomFont={zoomFont}
                 setViewer={setViewer}
@@ -499,14 +487,11 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                 toggle={() => update({ toggle: 'collapse_unchanged' })}
                 switchSide={switchSide}
                 close={() => {
-                  sidebarFocusTarget(target.root)?.focus({ preventScroll: true });
+                  sidebarFocusTarget(selected.root)?.focus({ preventScroll: true });
                   select(null);
                 }}
                 callbacks={callbacks}
               />
-            ) : committing ||
-              (selected && moving && (selectedStatus?.[selected.side].length ?? 0) > 0) ? (
-              <Loading className='diff-note'>Loading diff…</Loading>
             ) : (
               <Empty
                 count={repos.length}

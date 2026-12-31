@@ -7,12 +7,12 @@ import {
 } from '@hugeicons/core-free-icons';
 import { canUseWASM, DEFAULT_CODE_VIEW_FILE_METRICS } from '@pierre/diffs';
 import { CodeView, type CodeViewHandle } from '@pierre/diffs/react';
-import { hashKey, useQuery } from '@tanstack/react-query';
+import { hashKey, skipToken, useQuery } from '@tanstack/react-query';
 import { useShortcut } from '@ui-sdk/react/shortcuts';
 import { type CSSProperties, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
-import type { Patch, Region, Selection, Status, Target, Zoom } from '../model';
+import type { Change, Patch, Region, Selection, Status, Target, Zoom } from '../model';
 import { defaultFontSize } from '../sizing';
 import { menuController } from './ActionsMenu';
 import { api, message, statusQuery } from './api';
@@ -40,13 +40,10 @@ type Props = {
   fontSize: number;
   zoomFont: (action: Zoom | number) => void;
   setViewer: (viewer?: Viewer) => void;
-  target: Target;
-  status: Status;
   split: boolean;
   wrap: boolean;
   collapsed: boolean;
   toggle: () => void;
-  switchSide: (next: Selection, keyboard: boolean) => void;
   close: () => void;
   callbacks: Callbacks;
 };
@@ -124,15 +121,82 @@ const options = {
   }`,
 } as const;
 
+type VersionedPatch = Patch & { version: number };
 let patchVersion = 0;
 const versionPatch = (data: Patch | null) => data && { ...data, version: ++patchVersion };
 
 export function DiffPane({
+  selected,
+  file,
+  statusFor,
+  switchSide,
+  ...props
+}: Props & {
+  selected: Selection;
+  file: Change | undefined;
+  statusFor: (root: string) => Status | undefined;
+  switchSide: (next: Selection) => void;
+}) {
+  const { root, side } = selected;
+  const target = file && { root, side, file };
+  const patch = useQuery({
+    queryKey: ['git', root, 'diff', side, file],
+    queryFn: target
+      ? async ({ client, signal }) => {
+          const latest = await client.query(statusQuery(root));
+          const current = fileOf(latest, selected);
+          if (signal.aborted || hashKey([current]) !== hashKey([file])) return null;
+          return await api.patch(target);
+        }
+      : skipToken,
+    select: versionPatch,
+    gcTime: 0,
+  });
+  const [last, setLast] = useState<{ target: Target; data: VersionedPatch }>();
+  const displayed = last?.target ?? target;
+  const status = displayed && statusFor(displayed.root);
+  if (target && patch.data && !patch.isError && last?.data !== patch.data)
+    setLast({ target, data: patch.data });
+  else if (last && (patch.isError || !status)) setLast(undefined);
+
+  const pending = !patch.data && !patch.isError;
+  const restoreStatusFocus = useRef<Selection>(undefined);
+  useLayoutEffect(() => {
+    if (pending || restoreStatusFocus.current !== selected) return;
+    restoreStatusFocus.current = undefined;
+    if (document.activeElement !== document.body) return;
+    document
+      .querySelector<HTMLButtonElement>('.file-header button.state-mark')
+      ?.focus({ preventScroll: true });
+  }, [selected, pending]);
+
+  if (!displayed || !status) return <Loading className='diff-note'>Loading diff…</Loading>;
+  return (
+    <DiffView
+      {...props}
+      key={JSON.stringify([displayed.root, displayed.side, displayed.file.path])}
+      target={displayed}
+      status={status}
+      data={last?.data}
+      error={patch.error}
+      pending={pending}
+      switchSide={(next, keyboard) => {
+        restoreStatusFocus.current = keyboard ? next : undefined;
+        switchSide(next);
+      }}
+    />
+  );
+}
+
+function DiffView({
   fontSize,
   zoomFont,
   setViewer,
   target,
   status,
+  data,
+  error,
+  pending,
   split,
   wrap,
   collapsed,
@@ -140,30 +204,25 @@ export function DiffPane({
   switchSide,
   close,
   callbacks,
-}: Props) {
+}: Props & {
+  target: Target;
+  status: Status;
+  data: VersionedPatch | undefined;
+  error: Error | null;
+  pending: boolean;
+  switchSide: (next: Selection, keyboard: boolean) => void;
+}) {
   const { root, side, file } = target;
   const lineHeight = Math.max(19, Math.round((fontSize * 21) / defaultFontSize));
   const itemMetrics = useMemo(() => ({ lineHeight }), [lineHeight]);
   const actions = useOperations(root, status, callbacks);
   const stage = side === 'changes';
-  const patch = useQuery({
-    queryKey: ['git', root, 'diff', side, file],
-    queryFn: async ({ client, signal }) => {
-      const latest = await client.query(statusQuery(root));
-      const current = fileOf(latest, { root, side, path: file.path });
-      if (signal.aborted || hashKey([current]) !== hashKey([file])) return null;
-      return await api.patch(target);
-    },
-    select: versionPatch,
-    gcTime: 0,
-  });
-  const data = patch.isError ? undefined : patch.data;
   const [failedPreview, setFailedPreview] = useState<number>();
   const codeView = useRef<CodeViewHandle<Region, undefined>>(null);
   const container = useRef<HTMLDivElement>(null);
   const position = useRef(0);
   const returnToCode = useRef(false);
-  const waiting = actions.busy || patch.isPending;
+  const waiting = actions.busy || pending;
   const parsed = useMemo(() => {
     if (!data?.raw) return;
     try {
@@ -176,7 +235,7 @@ export function DiffPane({
   const items = parsed?.items;
   const detail = items?.[0]?.fileDiff;
   const [showSource, setSource] = useState<boolean>();
-  const [pulse, setPulse] = useState(0);
+  const [zoomNotice, setZoomNotice] = useState<{ source: boolean; pulse: number }>();
   const imageZoom = useRef<ImageZoom>(null);
   const viewer = useRef<HTMLDivElement>(null);
   const failed = !!data && failedPreview === data.version;
@@ -196,6 +255,8 @@ export function DiffPane({
   const images = failed ? undefined : activePreview === 'SVG' ? svg : data?.images;
   const showingDiff = !!detail && !images && !markdown;
   const zoomTarget = images ? 'image' : showingDiff || markdown ? 'text' : undefined;
+  if (zoomNotice && (zoomTarget !== 'text' || zoomNotice.source !== source))
+    setZoomNotice(undefined);
   const displaySize = markdown ? fontSize + 2 : fontSize;
   const style: CSSProperties & Record<`--diffs-${string}`, string> = {
     '--diffs-font-size': `${displaySize}px`,
@@ -208,14 +269,12 @@ export function DiffPane({
       const action = font(input);
       if (action === 0) return;
       zoomFont(action);
-      setPulse(n => n + 1);
+      setZoomNotice(prev => ({ source, pulse: (prev?.pulse ?? 0) + 1 }));
     };
-  }, [zoomTarget, zoomFont]);
+  }, [zoomTarget, zoomFont, source]);
 
   useLayoutEffect(() => {
-    // oxlint-disable-next-line react-hooks/set-state-in-effect -- Clear the zoom indicator before the new preview paints.
-    setPulse(0);
-    if (!zoomTarget && !preview) return;
+    if (pending || (!zoomTarget && !preview)) return;
     const pane = viewer.current!;
     setViewer({
       zoom: zoomTarget ? zoom : undefined,
@@ -257,7 +316,7 @@ export function DiffPane({
       window.removeEventListener('keydown', key);
       pane.removeEventListener('wheel', wheel, true);
     };
-  }, [zoomTarget, preview, source, setViewer, zoom]);
+  }, [pending, zoomTarget, preview, source, setViewer, zoom]);
   useLayoutEffect(() => {
     const pane = container.current;
     if (!showingDiff || !pane) return;
@@ -272,7 +331,7 @@ export function DiffPane({
       });
   }, [showingDiff]);
   useShortcut(
-    detail && zoomTarget === 'text' ? 'mod+f' : null,
+    !pending && detail && zoomTarget === 'text' ? 'mod+f' : null,
     () => {
       menuController.close();
       if (markdown) {
@@ -310,6 +369,7 @@ export function DiffPane({
         <StateMark
           state={state}
           label={stateLabel}
+          disabled={pending}
           title={canSwitch ? `${stateTitle} · ${switchLabel}` : stateTitle}
           onClick={canSwitch ? event => switchSide(other, event.detail === 0) : undefined}
         />
@@ -330,6 +390,7 @@ export function DiffPane({
                 <Tool
                   icon={collapsed ? UnfoldMoreIcon : UnfoldLessIcon}
                   label={collapsed ? 'Expand unchanged lines' : 'Collapse unchanged lines'}
+                  disabled={pending}
                   onClick={toggle}
                 />
               )}
@@ -344,9 +405,9 @@ export function DiffPane({
           Could not preview {documents ? 'Markdown' : 'SVG'}. Showing source.
         </p>
       )}
-      <div className='viewer' ref={viewer}>
-        {patch.error ? (
-          <Problem text={patch.error.message} />
+      <div className='viewer' ref={viewer} inert={pending && !!data}>
+        {error ? (
+          <Problem text={error.message} />
         ) : markdown && data ? (
           <div
             ref={container}
@@ -422,9 +483,9 @@ export function DiffPane({
         ) : (
           <Loading className='diff-note'>Loading diff…</Loading>
         )}
-        {zoomTarget === 'text' && pulse > 0 && (
+        {zoomNotice && (
           <ZoomPill
-            pulse={pulse}
+            pulse={zoomNotice.pulse}
             value={displaySize + ' px'}
             reset='Reset'
             onReset={() => zoom('resetZoom')}
