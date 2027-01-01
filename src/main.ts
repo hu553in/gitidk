@@ -20,19 +20,11 @@ import { externalURL } from './media';
 import type { Action, Bridge, Command, Update, Workspace } from './model';
 import { installedApps, open, revealFile } from './open';
 import { lastCommit } from './rewrite';
+import { configurePath } from './shellPath';
 import { clampSidebar, diffFontSize, windowMinHeight, windowMinWidth } from './sizing';
 import { findRoot, loadWorkspace, observe, saveWorkspace, settingsPath } from './workspace';
 
-// Finder does not load the shell profile used by Git hooks.
-process.env['PATH'] = [
-  ...new Set([
-    ...(process.env['PATH'] ?? '').split(':').filter(Boolean),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    homedir() + '/.bun/bin',
-  ]),
-].join(':');
-
+const pathReady = configurePath(homedir(), process.env);
 const scan = pLimit(5);
 const settings = Symbol('workspace');
 const writes = new Map<string | symbol, 'local' | 'transfer'>();
@@ -227,6 +219,7 @@ function perform(action: Action) {
     action.kind === 'discard' || action.kind === 'region' ? action.target.root : action.root
   );
   return write([root], async () => {
+    await pathReady;
     if (action.kind !== 'discard' && action.kind !== 'discardTracked')
       return await edit(
         action,
@@ -261,7 +254,12 @@ const rpc = BrowserView.defineRPC<Bridge>({
             );
             if (close) watchers.set(root, close);
           }
-          return status(root);
+          // The first check can start before the shell PATH with its Git filters is known.
+          if (Bun.peek.status(pathReady) !== 'pending') return status(root);
+          return status(root).catch(async () => {
+            await pathReady;
+            return await status(root);
+          });
         }),
       branches: root => branchChoices(registered(root)),
       reviewPush: ({ root, revision }) => reviewPush(registered(root), revision),

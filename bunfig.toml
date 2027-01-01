@@ -103,7 +103,16 @@ files = ["tests/*.test.ts"]
 # Keep helpers local to the test that needs them.
 "unicorn/consistent-function-scoping" = "off"
 
+[[lint.overrides]]
+files = ["tests/ui/*.ts"]
+
+[lint.overrides.rules]
+# Retries read the page one attempt at a time.
+"no-await-in-loop" = "off"
+# RPC packets cross a process and a socket as JSON.
+"typescript/no-unsafe-type-assertion" = "off"
+
 [test]
-coveragePathIgnorePatterns = ["tests/setup.ts"]
+coveragePathIgnorePatterns = ["tests/setup.ts", "tests/ui/**"]
 coverageSkipTestFiles = true
 preload = ["./tests/setup.ts"]

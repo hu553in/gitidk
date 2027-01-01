@@ -1,5 +1,5 @@
 {
   "$schema": "./node_modules/knip/schema.json",
-  "entry": ["electrobun.config.ts", "src/main.ts", "src/ui/index.tsx"],
+  "entry": ["electrobun.config.ts", "src/main.ts", "src/ui/index.tsx", "tests/ui/native.ts"],
   "ignoreBinaries": ["actionlint", "clang", "clang-format"]
 }

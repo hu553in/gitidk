@@ -15,6 +15,10 @@ GitIDK requires Apple silicon, macOS 14 or later and Safari 17.4 or later for it
 view. The first `git` on the app's `PATH` must be Git 2.45 or later. Previewing images from the
 index or `HEAD` in Markdown requires Git 2.51 or later.
 
+At startup GitIDK runs your interactive login shell once. Absolute directories in its `PATH` take
+priority over the app's fallback paths. This lets Git hooks find tools such as Cargo when you launch
+GitIDK from Finder. Restart GitIDK after changing your shell profile.
+
 Install with [Homebrew](https://brew.sh):
 
 ```bash
@@ -78,10 +82,10 @@ pane gets too narrow for two columns, GitIDK switches to a unified view until yo
 - In the diff gutter, one **+** or **−** button appears on the first changed line of each block. The
   button acts on the whole block.
 
-After you stage or unstage a change, the diff stays open as long as the file has changes in that
-section. Otherwise, GitIDK opens the next file in the same section, or the previous file if you
-reached the end. When the section is empty, the diff closes. Click **×** in the header to close it
-at any time.
+After you stage, unstage, or discard a change, the diff stays open as long as the file has changes
+in that section. Otherwise, GitIDK opens the next file in the same section, or the previous file if
+you reached the end. When the section is empty, the diff closes. Click **×** in the header to close
+it at any time.
 
 ### Zoom the open diff
 
@@ -179,7 +183,8 @@ file or directory blocks their path.
 
 **Commit** includes only staged changes. In the message field, press **Enter** for a new line or
 **⌘Enter** to commit without pushing. GitIDK writes new and edited commit messages in UTF-8 and
-clears any remaining drafts when you close the app.
+clears any remaining drafts when you close the app. Hiding clean repositories keeps drafts in
+memory. Choose **Show repositories without changes** to see them again.
 
 **Commit + push** and **Push** require an upstream branch with the same name as the local branch.
 Use the terminal for the first push or a custom destination. GitIDK does not automatically push tags
@@ -188,7 +193,8 @@ or submodules.
 **Commit + push** checks the destination and push settings before committing. If GitIDK cannot use
 those settings, it keeps your staged changes and draft intact. It repeats the checks before pushing
 in case a Git hook changed the destination. If the push fails after a successful commit, your commit
-stays local. Review the error and retry with **Push**.
+stays local. Review the error and retry with **Push**. A failed push keeps the repository visible
+until the branch is back in sync with its upstream or you dismiss the warning.
 
 GitIDK runs one write operation at a time per repository. Other repositories remain available. When
 you quit, GitIDK waits for active operations and settings writes to finish. If only Fetch or Push is
@@ -290,6 +296,9 @@ newline” marker. The parser must preserve any preceding CR as file content.
 Run `bun check:static` for pre-commit checks or `bun check:static:fix` to apply fixes first. The
 first run downloads the Electrobun SDK. `bun check:all` also audits dependencies, runs the tests in
 temporary repositories and builds the app. Use `bun check:fix` to apply fixes before the full check.
+
+`bun run test` runs only the tests and needs the SDK from an earlier check. UI tests open the
+production view in the system WebKit and connect it to the real main process.
 
 To build and open the app on Apple Silicon:
 

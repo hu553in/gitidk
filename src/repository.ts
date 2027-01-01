@@ -129,7 +129,7 @@ export async function status(root: string): Promise<Status> {
     '-uall',
     '--renames',
   ]);
-  const s: Status = { branch: '', head: '', staged: [], changes: [], ahead: 0, behind: 0 };
+  const s: Status = { branch: '', head: '', staged: [], changes: [] };
   const records = raw.split('\0');
   for (let i = 0; i < records.length; i++) {
     const row = records[i];

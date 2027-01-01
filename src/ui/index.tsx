@@ -18,7 +18,7 @@ import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 
 import { labels } from '../labels';
-import type { Action, Selection, Status, Update, Workspace } from '../model';
+import type { Status, Update, Workspace } from '../model';
 import {
   clampSidebar,
   defaultFontSize,
@@ -36,21 +36,12 @@ import { Icon, Loading, Problem, Tool, useDelayed } from './controls';
 import { DiffPane, type Viewer } from './Diff';
 import { zoomBlocked } from './diffView';
 import { HistoryDialog, type RepositoryDialog } from './HistoryDialog';
-import { type Callbacks, sidebarFocusTarget, usePendingEdit } from './operations';
+import { useLayout } from './layout';
+import { sidebarFocusTarget, useOpenFile } from './openFile';
+import { type Callbacks, progressLabel, usePendingEdits, useProblems } from './operations';
 import { folds, Palette, type PaletteCommand, type ViewerMode } from './Palette';
 import { Chevron, Repository } from './Sidebar';
-import {
-  afterEdit,
-  dirty,
-  fileOf,
-  folded,
-  type Layout,
-  layout,
-  leaf,
-  parent,
-  parentLabels,
-  singleLineLabel,
-} from './state';
+import { dirty, leaf, parent, parentLabels, singleLineLabel } from './state';
 import './style.css';
 
 function App() {
@@ -154,20 +145,20 @@ function Split({
   );
 }
 
-function movedFiles(action: Action | undefined, selected: Selection | null) {
-  if (!selected || (action?.kind !== 'files' && action?.kind !== 'region')) return;
-  const { root, side } = action.kind === 'files' ? action : action.target;
-  if (selected.root !== root || selected.side !== side) return;
-  return action.kind === 'files' ? action.files : [action.target.file];
-}
-
 function WindowUI({ workspace }: { workspace: Workspace }) {
   const { repos, view } = workspace;
   const results = useQueries({ queries: repos.map(statusQuery) });
-  const [selected, select] = useState<Selection | null>(null);
-  const [panels, setPanels] = useState<Record<string, Layout>>({});
-  const [groups, setGroups] = useState<Record<string, boolean>>({});
-  const [errors, setErrors] = useState<Record<string, string | undefined>>({});
+  const entries = results.map(({ data, error, isPending }, i) => ({
+    root: repos[i]!,
+    status: error ? undefined : data,
+    error,
+    isPending,
+  }));
+  const statusFor = (root: string) => entries[repos.indexOf(root)]?.status;
+  const edits = usePendingEdits();
+  const { selected, file, select, reveal, advance } = useOpenFile(statusFor, edits);
+  const { problems, report, dismiss, forget } = useProblems(statusFor, edits);
+  const sidebar = useLayout();
   const [palette, setPalette] = useState(false);
   const [dialog, show] = useState<
     RepositoryDialog | { mode: 'branches'; root: string; status: Status }
@@ -193,21 +184,16 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
         }
         select(sel => (sel && removed.has(sel.root) ? null : sel));
         show(active => (active && removed.has(active.root) ? undefined : active));
-        setErrors(e =>
-          Object.fromEntries(Object.entries(e).filter(([root]) => !removed.has(root)))
-        );
+        forget(removed);
       }
       if ('toggle' in change && change.toggle === 'hide_clean_repos') setAdded(new Set());
       if ('add' in change) {
         const fresh = next.repos.filter(r => !repos.includes(r));
         setAdded(new Set(fresh));
-        setPanels(p => ({
-          ...p,
-          ...Object.fromEntries(fresh.map(r => [r, { ...folded, open: true }])),
-        }));
-        setGroups(g => ({ ...g, ...Object.fromEntries(fresh.map(r => [parent(r), false])) }));
+        for (const root of fresh) sidebar.expand(root, 'staged', 'changes');
       }
       client.setQueryData(['workspace'], next);
+      setNotice('');
     },
     onError: e => setNotice(message(e)),
   });
@@ -219,14 +205,12 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
     lastSize.current = fontSize;
     update({ fontSize });
   }, [fontSize, update]);
-  const entries = results.map(({ data, error, isPending }, i) => ({
-    root: repos[i]!,
-    status: error ? undefined : data,
-    error,
-    isPending,
-  }));
-  const isVisible = ({ root, status }: (typeof entries)[number]) =>
-    !view.hide_clean_repos || !!errors[root] || !status || dirty(status) || !!drafts[root];
+  const isVisible = ({ root, status, error }: (typeof entries)[number]) =>
+    !view.hide_clean_repos ||
+    !!error ||
+    edits.has(root) ||
+    problems.has(root) ||
+    (status && dirty(status));
   const visible = entries.filter(isVisible);
   const folders = Map.groupBy(visible, ({ root }) => (view.group_by_parent ? parent(root) : ''));
   const repoLabels = useMemo(
@@ -235,40 +219,20 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
   );
   const loading = entries.some(e => e.isPending);
   const failed = entries.some(e => e.error);
-  const newlyHidden = entries.some(entry => added.has(entry.root) && !isVisible(entry));
-  const statusFor = (root: string) => entries[repos.indexOf(root)]?.status;
-  const selectedStatus = selected && statusFor(selected.root);
-  const file = selected && selectedStatus ? fileOf(selectedStatus, selected) : undefined;
-  function switchSide(next: Selection) {
-    const { root, side } = next;
-    const group = parent(root);
-    if (view.group_by_parent && groups[group]) setGroups(g => ({ ...g, [group]: false }));
-    setPanels(p => ({ ...p, [root]: { ...(p[root] ?? folded), open: true, [side]: true } }));
-    select(next);
-  }
-  const pending = usePendingEdit(selected?.root);
-  const moving = !!movedFiles(pending, selected)?.some(f => f.path === selected?.path);
-  const committing =
-    selected?.side === 'changes' && (pending?.kind === 'commit' || pending?.kind === 'amend');
-  if (selectedStatus && !file && !moving && !committing) select(null);
-  const advancing = moving && !!selected && (selectedStatus?.[selected.side].length ?? 0) > 0;
+  const newlyHidden = entries.some(
+    entry => added.has(entry.root) && !entry.isPending && !isVisible(entry)
+  );
 
   const callbacks: Callbacks = {
     undone: (root, draft) => {
       setDrafts(d => (d[root]?.trim() ? d : { ...d, [root]: draft }));
-      setGroups(g => ({ ...g, [parent(root)]: false }));
-      setPanels(p => ({ ...p, [root]: { ...(p[root] ?? folded), open: true, staged: true } }));
+      sidebar.expand(root, 'staged');
     },
-    notify: (root, text) => {
-      setErrors(e => ({ ...e, [root]: text }));
-      if (text) setPanels(p => ({ ...p, [root]: { ...(p[root] ?? folded), open: true } }));
+    notify: (root, text, source) => {
+      report(root, text, source);
+      if (text) sidebar.expand(root);
     },
-    updated: (action, before, after) => {
-      const files = movedFiles(action, selected);
-      if (!selected || !files) return;
-      const next = afterEdit(selected, files, before, after, { tree: view.file_tree });
-      select(current => (current === selected ? next : current));
-    },
+    updated: advance,
   };
 
   function run(cmd: PaletteCommand, fromPalette = false) {
@@ -298,24 +262,9 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
         update({ toggle: cmd });
         return;
       case 'none':
-        setGroups({});
-        setPanels({});
-        return;
       case 'all':
-      case 'unstaged': {
-        setGroups({});
-        const pendingLayout = { ...folded };
-        const next: Record<string, Layout> = {};
-        for (const { root, isPending, status } of entries) {
-          next[root] = isPending ? pendingLayout : layout(cmd, status);
-          if (!isPending) continue;
-          void client.query(statusQuery(root)).then(
-            s => setPanels(p => (p[root] === pendingLayout ? { ...p, [root]: layout(cmd, s) } : p)),
-            () => {}
-          );
-        }
-        setPanels(next);
-      }
+      case 'unstaged':
+        sidebar.foldAll(cmd, entries);
     }
   }
   useShortcut('mod+k', () => {
@@ -371,8 +320,8 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
               ))}
             </Toolbar>
             <Menu controller={menuController}>
+              {notice && <Problem text={notice} onClose={() => setNotice('')} />}
               <div className='tree'>
-                {notice && <Problem text={notice} onClose={() => setNotice('')} />}
                 {newlyHidden && (
                   <button
                     type='button'
@@ -382,7 +331,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                     Repositories added · {labels.showClean}
                   </button>
                 )}
-                {repos.length > 0 && visible.length === 0 && !newlyHidden && (
+                {repos.length > 0 && !loading && visible.length === 0 && !newlyHidden && (
                   <div className='sidebar-empty'>
                     No repositories with changes
                     <button type='button' onClick={() => run('hide_clean_repos')}>
@@ -398,17 +347,15 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                           type='button'
                           className='flex h-full min-w-0 flex-1 items-center gap-1.5'
                           title={folder}
-                          aria-expanded={!groups[folder]}
-                          onClick={e => {
-                            const fold = !groups[folder];
-                            setGroups(
-                              e.altKey
-                                ? Object.fromEntries([...folders.keys()].map(k => [k, fold]))
-                                : { ...groups, [folder]: fold }
-                            );
-                          }}
+                          aria-expanded={!sidebar.closedGroups[folder]}
+                          onClick={e =>
+                            sidebar.toggleGroups(
+                              e.altKey ? [...folders.keys()] : [folder],
+                              !sidebar.closedGroups[folder]
+                            )
+                          }
                         >
-                          <Chevron open={!groups[folder]} />
+                          <Chevron open={!sidebar.closedGroups[folder]} />
                           <Icon icon={Folder01Icon} />
                           <span className='truncate'>
                             {singleLineLabel(leaf(folder) || folder)}
@@ -418,9 +365,9 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                         <More group={folder} />
                       </div>
                     )}
-                    {!groups[folder] &&
+                    {!sidebar.closedGroups[folder] &&
                       rows.map(({ root, status, error }) => {
-                        const panel = panels[root] ?? folded;
+                        const panel = sidebar.panel(root);
                         return (
                           <Repository
                             key={root}
@@ -430,30 +377,32 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                               show({ mode: 'branches', root, status: current })
                             }
                             status={status}
-                            error={error?.message || errors[root]}
-                            dismiss={error ? undefined : () => callbacks.notify(root)}
+                            error={error?.message}
+                            problems={problems.get(root)}
+                            pending={progressLabel(edits.get(root))}
+                            dismiss={dismiss}
+                            closed={sidebar.closedFolders}
+                            toggleFolder={sidebar.toggleFolder}
                             layout={panel}
                             tree={view.file_tree}
                             selected={selected?.root === root ? selected : null}
                             select={select}
                             draft={drafts[root] ?? ''}
-                            setDraft={text =>
-                              setDrafts(d => {
-                                if (!text && d[root] !== drafts[root]) return d;
-                                return { ...d, [root]: text };
-                              })
+                            setDraft={(text, replacing) =>
+                              setDrafts(d =>
+                                replacing !== undefined && d[root] !== replacing
+                                  ? d
+                                  : { ...d, [root]: text }
+                              )
                             }
                             callbacks={callbacks}
-                            toggle={(part, event) => {
-                              const keys = event.altKey ? visible.map(e => e.root) : [root];
-                              const value = !panel[part];
-                              setPanels(p => ({
-                                ...p,
-                                ...Object.fromEntries(
-                                  keys.map(k => [k, { ...(p[k] ?? folded), [part]: value }])
-                                ),
-                              }));
-                            }}
+                            toggle={(part, event) =>
+                              sidebar.toggle(
+                                event.altKey ? visible.map(e => e.root) : [root],
+                                part,
+                                !panel[part]
+                              )
+                            }
                           />
                         );
                       })}
@@ -473,7 +422,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
         </ResizablePanel>
         {wide => (
           <ResizablePanel className='detail' minSize={`${diffMin}px`}>
-            {selected && (file || committing || advancing) ? (
+            {selected ? (
               <DiffPane
                 selected={selected}
                 file={file}
@@ -485,7 +434,10 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                 wrap={view.wrap_lines}
                 collapsed={view.collapse_unchanged}
                 toggle={() => update({ toggle: 'collapse_unchanged' })}
-                switchSide={switchSide}
+                switchSide={next => {
+                  sidebar.expand(next.root, next.side);
+                  reveal(next);
+                }}
                 close={() => {
                   sidebarFocusTarget(selected.root)?.focus({ preventScroll: true });
                   select(null);

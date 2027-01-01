@@ -1,4 +1,4 @@
-import type { CodeViewDiffItem, FileDiffMetadata } from '@pierre/diffs';
+import type { CodeViewDiffItem, FileDiffMetadata, LineAnchor, SelectionSide } from '@pierre/diffs';
 
 import { isSvg } from '../media';
 import type { FileVersions, Patch, Region, Zoom } from '../model';
@@ -31,8 +31,15 @@ function svgUrl(lines: string[]) {
   return text ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(text) : undefined;
 }
 
-export function svgImages(path: string, patch: Patch, file: FileDiffMetadata): Patch['images'] {
+export function svgImages(path: string, patch: Patch): Patch['images'] {
   if (!isSvg(path) || patch.compact || patch.sourceOnly) return;
+  let file;
+  try {
+    file = parseSingleFileDiff(patch.raw);
+  } catch {
+    return;
+  }
+  if (!file || file.hunks.length === 0) return;
   const before = svgUrl(file.deletionLines);
   const after = svgUrl(file.additionLines);
   if ((!before && file.type !== 'new') || (!after && file.type !== 'deleted')) return;
@@ -154,6 +161,65 @@ export function zoomImage(
   const scale = imageScale(action, view[side], fit, longest);
   const pulse = { ...view.pulse, [side]: view.pulse[side] + 1 };
   return { ...view, active: side, [side]: scale, pulse };
+}
+
+function lineIndex(diff: FileDiffMetadata, side: SelectionSide, line: number) {
+  if (!diff.isPartial) return line - 1;
+  for (const hunk of diff.hunks) {
+    const start = side === 'deletions' ? hunk.deletionStart : hunk.additionStart;
+    const count = side === 'deletions' ? hunk.deletionCount : hunk.additionCount;
+    if (line >= start && line < start + count)
+      return (
+        (side === 'deletions' ? hunk.deletionLineIndex : hunk.additionLineIndex) + line - start
+      );
+  }
+  return -1;
+}
+
+export function diffAnchor(
+  before: FileDiffMetadata,
+  { id, fileDiff: after }: CodeViewDiffItem<Region>,
+  anchor: LineAnchor
+): LineAnchor | undefined {
+  const { side, lineNumber } = anchor;
+  if (!side) return;
+  function sameThrough(key: SelectionSide, line: number) {
+    const oid = key === 'deletions' ? 'prevObjectId' : 'newObjectId';
+    if (before[oid] && before[oid] === after[oid]) return true;
+    if (lineIndex(before, key, line) !== line - 1 || lineIndex(after, key, line) !== line - 1)
+      return false;
+    const lines = key === 'deletions' ? 'deletionLines' : 'additionLines';
+    if (line > before[lines].length || line > after[lines].length) return false;
+    for (let i = 0; i < line; i++) if (before[lines][i] !== after[lines][i]) return false;
+    return true;
+  }
+  if (sameThrough(side, lineNumber))
+    return lineIndex(after, side, lineNumber) >= 0 ? { ...anchor, id } : undefined;
+
+  // Stage moves index line numbers. Context also has an exact coordinate on the other side.
+  const other = side === 'deletions' ? 'additions' : 'deletions';
+  const [start, count, base, span] =
+    side === 'deletions'
+      ? (['oldStart', 'oldCount', 'newStart', 'newCount'] as const)
+      : (['newStart', 'newCount', 'oldStart', 'oldCount'] as const);
+  const old = locateRegions(before).findLast(({ region }) => region[start] <= lineNumber)?.region;
+  const offset = old ? old[base] + old[span] - old[start] - old[count] : 0;
+  if (!old || lineNumber >= old[start] + old[count]) {
+    const line = lineNumber + offset;
+    if (sameThrough(other, line) && lineIndex(after, other, line) >= 0)
+      return { ...anchor, id, side: other, lineNumber: line };
+    return;
+  }
+  if (!sameThrough(other, old[base] + old[span] - 1)) return;
+  const kept = locateRegions(after).find(
+    ({ region: r }) => r[base] === old[base] && r[span] === old[span] && r[count] === old[count]
+  )?.region;
+  if (!kept) return;
+  const line = lineNumber + kept[start] - old[start];
+  const lines = side === 'deletions' ? 'deletionLines' : 'additionLines';
+  const text = before[lines][lineIndex(before, side, lineNumber)];
+  if (text !== undefined && text === after[lines][lineIndex(after, side, line)])
+    return { ...anchor, id, lineNumber: line };
 }
 
 export function diffItem(patch: Patch, collapsed: boolean): CodeViewDiffItem<Region> | undefined {

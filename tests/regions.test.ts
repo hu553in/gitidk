@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test';
 import { CodeViewSearchScan, DiffHunksRenderer, type FileDiffMetadata } from '@pierre/diffs';
 
 import { parseSingleFileDiff } from '../src/regions';
-import { diffItem, svgImages } from '../src/ui/diffView';
+import { diffAnchor, diffItem, svgImages } from '../src/ui/diffView';
 
 const header = 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n';
 
@@ -77,15 +77,22 @@ test('Find preserves file line numbers in compact context without enabling parti
   expect(item.annotations).toEqual([]);
 });
 
+test('An invalid SVG patch leaves the parse error to the source viewer', () => {
+  const patch = { raw: header + '@@ -1,3 +1,3 @@\n-<svg/>\n+<svg></svg>\n', partial: false };
+  expect(svgImages('icon.svg', patch)).toBeUndefined();
+  expect(() => diffItem(patch, false)).toThrow();
+});
+
 test('Compact or non-UTF-8 SVG source never becomes an image, even for one hunk at the start', () => {
   const raw = header + '@@ -1 +1 @@\n-<svg/>\n+<svg></svg>\n';
   const full = { raw, partial: false };
-  const file = diffItem(full, false)!.fileDiff;
-  expect(svgImages('icon.svg', full, file)?.before).toStartWith('data:image/svg+xml');
-  expect(svgImages('icon.svg', { ...full, compact: true }, file)).toBeUndefined();
-  expect(svgImages('icon.svg', { ...full, sourceOnly: true }, file)).toBeUndefined();
-  expect(svgImages('icon.txt', full, file)).toBeUndefined();
-  expect(svgImages('icon.svg', full, { ...file, deletionLines: [] })).toBeUndefined();
+  expect(svgImages('icon.svg', full)?.before).toStartWith('data:image/svg+xml');
+  expect(svgImages('icon.svg', { ...full, compact: true })).toBeUndefined();
+  expect(svgImages('icon.svg', { ...full, sourceOnly: true })).toBeUndefined();
+  expect(svgImages('icon.txt', full)).toBeUndefined();
+  expect(
+    svgImages('icon.svg', { ...full, raw: header + '@@ -0,0 +1 @@\n+<svg/>\n' })
+  ).toBeUndefined();
 });
 
 test('A collapsed diff shows and expands the unchanged lines after the last block', async () => {
@@ -137,4 +144,55 @@ test.each([
   expect(html).toContain(label);
   expect(html).toContain('third');
   renderer.cleanUp();
+});
+
+function revisionItem(index: string, body: string, compact = false) {
+  const raw = header.replace('---', `index ${index} 100644\n---`) + body;
+  return diffItem({ raw, partial: !compact, compact }, true)!;
+}
+
+const readingLine = (id: string, side: 'deletions' | 'additions', lineNumber: number) =>
+  ({ type: 'line', id, side, lineNumber, viewportOffset: 13 }) as const;
+
+test('Staging a deletion above the reader keeps the working-tree line', () => {
+  const rest = ' same\n'.repeat(5) + '-old\n+new\n tail\n';
+  const before = revisionItem('1111111..3333333', '@@ -1,9 +1,7 @@\n-a\n-b\n' + rest);
+  const after = revisionItem('2222222..3333333', '@@ -1,7 +1,7 @@\n' + rest);
+  const move = (n: number) =>
+    diffAnchor(before.fileDiff, after, readingLine(before.id, 'deletions', n));
+
+  expect(move(5)).toEqual(readingLine(after.id, 'additions', 3));
+  expect(move(8)).toEqual(readingLine(after.id, 'deletions', 6));
+  expect(move(1)).toBeUndefined();
+});
+
+test('Unstaging an insertion keeps a surviving added line at its new index position', () => {
+  const rest = ' same\n'.repeat(5) + '-old\n+new\n tail\n';
+  const before = revisionItem('1111111..2222222', '@@ -1,7 +1,9 @@\n+a\n+b\n' + rest);
+  const after = revisionItem('1111111..3333333', '@@ -1,7 +1,7 @@\n' + rest);
+  const move = (n: number) =>
+    diffAnchor(before.fileDiff, after, readingLine(before.id, 'additions', n));
+
+  expect(move(8)).toEqual(readingLine(after.id, 'additions', 6));
+  expect(move(1)).toBeUndefined();
+});
+
+test('Compact refresh uses file coordinates and refuses a missing target', () => {
+  const before = revisionItem(
+    '1111111..3333333',
+    '@@ -10,3 +10 @@\n-a\n-b\n c\n@@ -101,3 +99,3 @@\n at\n-old\n+new\n end\n',
+    true
+  );
+  const after = revisionItem(
+    '2222222..3333333',
+    '@@ -99,3 +99,3 @@\n at\n-old\n+new\n end\n',
+    true
+  );
+  const missing = revisionItem('4444444..3333333', '@@ -200 +200 @@\n-old\n+new\n', true);
+  const anchor = readingLine(before.id, 'deletions', 101);
+
+  expect(diffAnchor(before.fileDiff, after, anchor)).toEqual(
+    readingLine(after.id, 'additions', 99)
+  );
+  expect(diffAnchor(before.fileDiff, missing, anchor)).toBeUndefined();
 });

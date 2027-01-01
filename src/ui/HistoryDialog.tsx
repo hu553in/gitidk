@@ -8,12 +8,12 @@ import {
   Search01Icon,
   Undo02Icon,
 } from '@hugeicons/core-free-icons';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { isComposing } from '@ui-sdk/core';
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from '@ui-sdk/react/dialog';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@ui-sdk/react/menu';
 import { useShortcut } from '@ui-sdk/react/shortcuts';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import {
   changedMessage,
@@ -25,7 +25,8 @@ import {
 } from '../model';
 import { api, send } from './api';
 import { FileIcon, Icon, Loading, messageShortcut, Problem, Tool, useDelayed } from './controls';
-import { type Callbacks, sidebarFocusTarget, useOperations } from './operations';
+import { sidebarFocusTarget } from './openFile';
+import { type Callbacks, useOperations } from './operations';
 import { leaf, rev, singleLineLabel } from './state';
 
 export type RepositoryDialog = {
@@ -340,7 +341,7 @@ function BrowseHistory(props: TimelineProps & { history: History }) {
                 event.preventDefault();
                 const first = event.currentTarget
                   .closest('.history')
-                  ?.querySelector<HTMLButtonElement>('.history-summary');
+                  ?.querySelector<HTMLButtonElement>('.history-list:not([inert]) .history-summary');
                 if (first) first.focus();
                 else {
                   setFocusFirst(true);
@@ -365,38 +366,42 @@ function BrowseHistory(props: TimelineProps & { history: History }) {
           Upstream history is unavailable locally. Fetch and reopen to compare.
         </p>
       )}
-      {query === search && (
-        <CommitList
-          key={filter + ':' + search}
-          {...props}
-          filter={filter}
-          search={search}
-          focusFirst={focusFirst}
-        />
-      )}
+      <CommitList
+        {...props}
+        filter={filter}
+        search={search}
+        outdated={query !== search}
+        focusFirst={focusFirst}
+      />
     </>
   );
 }
 
-type ListProps = TimelineProps & { focusFirst?: boolean } & (
+type ListProps = TimelineProps & { outdated?: boolean; focusFirst?: boolean } & (
     | { history: PushReview; filter: 'incoming'; search?: never }
     | { history: History; filter: HistoryFilter; search: string }
   );
 
 function CommitList(props: ListProps) {
-  const { root, history, filter, search } = props;
+  const { root, history, filter, search, focusFirst } = props;
   const lease = 'lease' in history ? history.lease : undefined;
-  const [expanded, expand] = useState<string>();
+  const [expanded, expand] = useState<{ page: unknown; oid: string }>();
+  const list = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
-  const { data, isFetching, hasNextPage, fetchNextPage, error } = useInfiniteQuery({
-    queryKey: ['commits', root, history, filter, search],
-    initialPageParam: 0,
-    queryFn: ({ pageParam }) =>
-      api.historyPage({ root, history, filter, offset: pageParam, search }),
-    getNextPageParam: page => page.next,
-    gcTime: 0,
-  });
-  const firstCommit = data?.pages[0]?.commits[0];
+  const { data, isFetching, isPlaceholderData, hasNextPage, fetchNextPage, error } =
+    useInfiniteQuery({
+      queryKey: ['commits', root, history, filter, search],
+      initialPageParam: 0,
+      queryFn: ({ pageParam }) =>
+        api.historyPage({ root, history, filter, offset: pageParam, search }),
+      getNextPageParam: page => page.next,
+      placeholderData: keepPreviousData,
+      gcTime: 0,
+    });
+  const outdated = props.outdated || isPlaceholderData;
+  const ready = !!data && !outdated;
+  const firstPage = data?.pages[0];
+  const firstCommit = firstPage?.commits[0];
   const loading = useDelayed(isFetching);
   useEffect(() => {
     const node = more.current;
@@ -410,22 +415,33 @@ function CommitList(props: ListProps) {
     observer.observe(node);
     return () => observer.disconnect();
   }, [hasNextPage, isFetching, error, fetchNextPage]);
+  useLayoutEffect(() => {
+    if (!isPlaceholderData) list.current?.scrollTo(0, 0);
+  }, [isPlaceholderData]);
+  useLayoutEffect(() => {
+    if (focusFirst && ready)
+      list.current?.querySelector<HTMLButtonElement>('.history-summary')?.focus();
+  }, [focusFirst, ready]);
   return (
     <>
-      <div className='history-list' aria-busy={isFetching && !!data}>
+      <div
+        ref={list}
+        className={outdated && loading ? 'history-list opacity-50' : 'history-list'}
+        aria-busy={isFetching && !!data}
+        inert={outdated}
+      >
         {data?.pages.map(page =>
           page.commits.map(commit => {
-            const open = expanded === commit.oid;
+            const open = expanded?.page === firstPage && expanded?.oid === commit.oid;
             return (
               <div className='history-entry' key={commit.oid}>
                 <button
                   type='button'
                   className='history-summary'
-                  autoFocus={props.focusFirst && commit === firstCommit}
                   aria-expanded={open}
                   onClick={event => {
                     props.dismissError?.();
-                    expand(open ? undefined : commit.oid);
+                    expand(open ? undefined : { page: firstPage, oid: commit.oid });
                     const row = event.currentTarget;
                     if (!open)
                       requestAnimationFrame(() => row.scrollIntoView({ block: 'nearest' }));
@@ -477,12 +493,12 @@ function CommitList(props: ListProps) {
           })
         )}
         {error && <Problem text={error.message} />}
-        {!data && isFetching && (
+        {!firstCommit && isFetching && (
           <p className='dialog-status' role='status'>
             {loading && (search ? 'Searching…' : 'Loading commits…')}
           </p>
         )}
-        {data && !firstCommit && (
+        {data && !firstCommit && !isFetching && (
           <p className='dialog-status' role='status'>
             {search ? 'No matching ' : 'No '}
             {filter === 'all' ? '' : filter + ' '}commits

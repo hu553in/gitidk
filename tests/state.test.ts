@@ -14,9 +14,15 @@ import {
 import {
   afterEdit,
   changeTree,
+  covers,
+  fileEdit,
   layout,
   parent,
   parentLabels,
+  recovered,
+  renamedSelection,
+  replaces,
+  rev,
   singleLineLabel,
 } from '../src/ui/state';
 
@@ -145,6 +151,51 @@ function snapshot(changes: string, staged: string): Status {
     staged: list(staged),
   };
 }
+test('A failed commit clears when a new HEAD on the same branch leaves an empty index', () => {
+  const before = snapshot('', 'A');
+  const failure = { kind: 'commit' as const, revision: rev(before) };
+  const clean = snapshot('', '');
+  const committed = { ...clean, head: 'def' };
+  expect(recovered(failure, clean)).toBeFalse();
+  expect(recovered(failure, { ...committed, branch: 'other' })).toBeFalse();
+  expect(recovered(failure, { ...committed, staged: before.staged })).toBeFalse();
+  expect(recovered(failure, committed)).toBeTrue();
+  expect(recovered({ kind: 'review' }, committed)).toBeFalse();
+});
+test('A clean working tree only resolves a failed push once the same upstream is in sync', () => {
+  const synced = { ...snapshot('', ''), upstream: 'origin/main' };
+  const failure = { kind: 'push' as const, revision: rev(synced) };
+  expect(recovered(failure, undefined)).toBeFalse();
+  expect(recovered(failure, { ...synced, ahead: 1 })).toBeFalse();
+  expect(recovered(failure, { ...synced, behind: 1 })).toBeFalse();
+  expect(recovered(failure, { ...synced, upstream: 'other/main' })).toBeFalse();
+  expect(recovered(failure, { ...synced, branch: 'other' })).toBeFalse();
+  expect(recovered(failure, { ...synced, head: 'amended', ahead: 1 })).toBeFalse();
+  expect(recovered(failure, { ...rev(synced), staged: [], changes: [] })).toBeFalse();
+  expect(recovered(failure, { ...synced, head: 'amended' })).toBeTrue();
+  expect(recovered(failure, synced)).toBeTrue();
+  expect(recovered({ kind: 'review' }, synced)).toBeFalse();
+  expect(recovered({ kind: 'fetch', revision: rev(synced) }, synced)).toBeFalse();
+});
+test('A failed Pull or Undo clears once the terminal moved HEAD past it', () => {
+  const before = { ...snapshot('', ''), upstream: 'origin/main', behind: 1 };
+  const pull = { kind: 'pull' as const, revision: rev(before) };
+  expect(recovered(pull, { ...before, behind: 0 })).toBeFalse();
+  expect(recovered(pull, { ...before, head: 'merged', behind: 1 })).toBeFalse();
+  expect(recovered(pull, { ...before, head: 'merged', behind: 0 })).toBeTrue();
+  const undo = { kind: 'undo' as const, revision: rev(before) };
+  expect(recovered(undo, before)).toBeFalse();
+  expect(recovered(undo, { ...before, head: 'parent' })).toBeTrue();
+});
+test('A file edit replaces problems of other file edits, and only those', () => {
+  const revision = rev(snapshot('A', ''));
+  const stage = { kind: 'files' as const, revision };
+  expect(replaces(stage, { kind: 'region', revision })).toBeTrue();
+  expect(replaces(stage, { kind: 'discardTracked', revision })).toBeTrue();
+  expect(replaces(stage, { kind: 'commit', revision })).toBeFalse();
+  expect(replaces(stage, { kind: 'push', revision })).toBeFalse();
+  expect(replaces({ kind: 'push', revision }, { kind: 'push', revision })).toBeTrue();
+});
 test.each(['changes', 'staged'])(
   'Moving files in %s selects next, then previous, then closes',
   side => {
@@ -199,6 +250,64 @@ test('Moving a folder from its second file selects the first sibling after the f
     ...selection,
     path: next.path,
   });
+  const edit = fileEdit({
+    kind: 'files',
+    root: selection.root,
+    side: selection.side,
+    revision: rev(before),
+    files: [a, b],
+  })!;
+  expect(afterEdit(edit.first, edit.files, before, after, { tree: true })).toEqual({
+    ...selection,
+    path: next.path,
+  });
+});
+test('When all old neighbours vanish, advancing uses the first new file in the same section', () => {
+  const before = snapshot('ABC', '');
+  const after = snapshot('ZY', 'B');
+  const selection: Selection = { root: '/repo', side: 'changes', path: 'B' };
+  expect(afterEdit(selection, before.changes, before, after)).toEqual({ ...selection, path: 'Z' });
+  expect(afterEdit(selection, before.changes, before, after, { tree: true })).toEqual({
+    ...selection,
+    path: 'Y',
+  });
+});
+test('Follow an explicit rename only in the open section, never a copy or a move to staged', () => {
+  const selection: Selection = { root: '/repo', side: 'changes', path: 'before' };
+  const renamed = { code: 'R', oldPath: selection.path, path: 'after' };
+  const status = snapshot('', '');
+  expect(renamedSelection({ ...status, changes: [renamed] }, selection)).toEqual({
+    ...selection,
+    path: 'after',
+  });
+  expect(renamedSelection({ ...status, staged: [renamed] }, selection)).toBeNull();
+  expect(
+    renamedSelection({ ...status, changes: [{ ...renamed, code: 'C' }] }, selection)
+  ).toBeNull();
+});
+
+test('Discard advances only the affected unstaged selection, including tracked batches', () => {
+  const root = '/repo';
+  const before = snapshot('ABC', 'AB');
+  const revision = rev(before);
+  const selection: Selection = { root, side: 'changes', path: 'A' };
+  const target = { root, side: selection.side, file: before.changes[0]! };
+  const single = { kind: 'discard' as const, target, revision };
+  const batch = {
+    kind: 'discardTracked' as const,
+    root,
+    revision,
+    files: before.changes.slice(0, 2),
+  };
+  const files = fileEdit(single)!.files;
+  expect(afterEdit(selection, files, before, snapshot('BC', 'AB'))?.path).toBe('B');
+  const tracked = fileEdit(batch)!;
+  expect(afterEdit(selection, tracked.files, before, snapshot('C', 'AB'))?.path).toBe('C');
+  expect(covers(tracked, { ...selection, path: 'B' })).toBeTrue();
+  expect(covers(tracked, { ...selection, path: 'C' })).toBeFalse();
+  expect(covers(tracked, { ...selection, side: 'staged' })).toBeFalse();
+  expect(covers(tracked, { ...selection, root: '/elsewhere' })).toBeFalse();
+  expect(covers(fileEdit({ kind: 'push', root, revision }), selection)).toBeFalse();
 });
 test('A compact folder selects its entire subtree and excludes similarly named siblings', () => {
   const view = { path: 'src/ui/views/App.tsx', code: 'M' };
@@ -207,6 +316,14 @@ test('A compact folder selects its entire subtree and excludes similarly named s
   const tree = changeTree([view, other, child]);
   const folder = tree.nodes.find(entry => entry.path === 'src/ui/views');
   expect(folder).toMatchObject({ files: [child, view] });
+});
+test('A closed parent stays folded when removing a sibling makes its path compact', () => {
+  const view = { path: 'src/ui/views/App.tsx', code: 'M' };
+  const sibling = { path: 'src/ui/new.ts', code: '?' };
+  const closed = (path: string) => path === 'src/ui';
+  expect(changeTree([view, sibling], closed).nodes[0]?.path).toBe('src/ui');
+  expect(changeTree([view], closed).nodes[0]?.path).toBe('src/ui');
+  expect(changeTree([view]).nodes[0]?.path).toBe('src/ui/views');
 });
 test('Folding affects only matching repos and sections', () => {
   expect(layout('all', snapshot('', '')).open).toBeFalse();

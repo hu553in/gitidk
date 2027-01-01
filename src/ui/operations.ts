@@ -4,15 +4,18 @@ import {
   useMutation,
   useMutationState,
 } from '@tanstack/react-query';
+import { useState } from 'react';
 
-import type { Action, Status, Target } from '../model';
+import type { Action, Selection, Status, Target } from '../model';
 import { api, client, message, refresh, statusQuery } from './api';
-import { rev } from './state';
+import { sidebarFocusTarget } from './openFile';
+import { fileEdit, type ProblemSource, recovered, replaces, type RepoProblem, rev } from './state';
 
 export interface Callbacks {
   undone: (root: string, message: string) => void;
-  updated: (action: Action, before: Status, after: Status) => void;
-  notify: (root: string, text?: string) => void;
+  /** Returns the file where work continues. */
+  updated: (action: Action, before: Status, after: Status) => Selection | null | undefined;
+  notify: (root: string, text: string | undefined, source?: ProblemSource) => void;
 }
 
 const progress: Partial<Record<Action['kind'], string>> = {
@@ -28,43 +31,69 @@ const progress: Partial<Record<Action['kind'], string>> = {
   discardTracked: 'Discarding changes…',
 };
 
-export function usePendingEdit(root: string | undefined) {
-  const [pending] = useMutationState<MutationState<unknown, Error, Action>>({
-    filters: { mutationKey: ['edit', root], status: 'pending' },
+export function usePendingEdits() {
+  const pending = useMutationState<MutationState<unknown, Error, Action>>({
+    filters: { mutationKey: ['edit'], status: 'pending' },
   });
-  return pending?.variables;
+  const edits = new Map<string, Action>();
+  for (const { variables: action } of pending) {
+    if (action) edits.set('target' in action ? action.target.root : action.root, action);
+  }
+  return edits;
 }
 
-export function useProgress(root: string) {
-  const action = usePendingEdit(root);
+export function useProblems(
+  statusFor: (root: string) => Status | undefined,
+  edits: ReadonlyMap<string, Action>
+) {
+  const [problems, setProblems] = useState<RepoProblem[]>([]);
+  const active = problems.filter(
+    problem => edits.has(problem.root) || !recovered(problem, statusFor(problem.root))
+  );
+  // Forget a resolved problem, or it would come back with the next status change.
+  if (active.length !== problems.length) setProblems(active);
+  return {
+    problems: Map.groupBy(active, problem => problem.root),
+    /** Without text, only clears the problem it replaces. */
+    report: (root: string, text: string | undefined, origin?: ProblemSource) => {
+      const source = origin ?? { kind: 'other' as const };
+      setProblems(current => {
+        const rest = current.filter(p => p.root !== root || !replaces(source, p));
+        if (text) return [...rest, { root, text, ...source }];
+        return rest.length === current.length ? current : rest;
+      });
+    },
+    dismiss: (issue: RepoProblem) => setProblems(current => current.filter(p => p !== issue)),
+    forget: (roots: ReadonlySet<string>) =>
+      setProblems(current => current.filter(p => !roots.has(p.root))),
+  };
+}
+
+export function progressLabel(action: Action | undefined) {
   if (action?.kind === 'commit' && action.push) return 'Committing and pushing…';
   return action && progress[action.kind];
 }
 
-export function sidebarFocusTarget(root: string) {
-  const repo = document.querySelector(`.repository[data-root="${CSS.escape(root)}"]`);
-  const selected = repo?.querySelector<HTMLButtonElement>('.file-open[aria-current]');
-  if (selected?.checkVisibility()) return selected;
-  return (
-    repo?.querySelector<HTMLButtonElement>('.repo-open') ??
-    document.querySelector<HTMLButtonElement>('.hotkey')
-  );
-}
-
-const visible = (file: HTMLElement) => file.checkVisibility();
-
 function keyboardFocus(root: string) {
-  const button = document.activeElement;
-  if (!(button instanceof HTMLButtonElement) || !button.matches(':focus-visible')) return;
-  const row = button.closest('.file, .file-folder');
-  const section = row?.closest('.section');
-  const files = () => Array.from(section?.querySelectorAll<HTMLButtonElement>('.file-open') ?? []);
-  const start = files().findIndex(file => row?.contains(file));
-  return () => {
-    if (document.activeElement !== document.body) return;
-    const remaining = files();
-    const nearby = remaining.slice(start).find(visible) ?? remaining.findLast(visible);
-    (nearby ?? sidebarFocusTarget(root))?.focus();
+  const active = document.activeElement;
+  if (!active?.matches(':focus-visible')) return;
+  const composer = active.closest('.composer')?.querySelector('textarea');
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  for (const type of ['pointerdown', 'keydown', 'focusin'])
+    document.addEventListener(type, cancel, { signal: controller.signal, capture: true });
+  return (next: Selection | null | undefined, stayInCode: boolean) => {
+    requestAnimationFrame(() => {
+      if (controller.signal.aborted) return;
+      cancel();
+      if (document.activeElement !== document.body) return;
+      const target = stayInCode
+        ? document.querySelector<HTMLElement>('.detail .diff-scroll')
+        : composer?.isConnected
+          ? composer
+          : undefined;
+      (target ?? sidebarFocusTarget(root, next))?.focus({ preventScroll: true });
+    });
   };
 }
 
@@ -81,27 +110,38 @@ export function useOperations(
     mutationKey: key,
     scope: { id: root },
     mutationFn: (action: Action) => api.edit(action),
-    onMutate: () => {
-      const restoreFocus = keyboardFocus(root);
-      notify(root);
-      return { status, updated, restoreFocus };
-    },
-    onError: e => {
-      if (errors === 'sidebar') notify(root, message(e));
-    },
+    onMutate: () => ({
+      status,
+      updated,
+      restoreFocus: errors === 'sidebar' ? keyboardFocus(root) : undefined,
+    }),
     onSettled: async (result, error, action, before) => {
       if (result?.draft !== undefined) undone(root, result.draft);
-      if (result?.warning) notify(root, result.warning);
+      if (errors === 'sidebar')
+        notify(root, error ? message(error) : undefined, {
+          kind: action.kind,
+          revision: action.revision,
+        });
+      if (result?.warning)
+        notify(
+          root,
+          result.warning,
+          result.pushFailed ? { kind: 'push', revision: action.revision } : { kind: 'review' }
+        );
+      else if (!error && action.kind === 'commit' && action.push)
+        notify(root, undefined, { kind: 'push', revision: action.revision });
       await refresh(root);
       const state = client.getQueryState<Status>(statusQuery(root).queryKey);
       const current = state?.status === 'success' ? state.data : undefined;
-      if (before && current && !error) before.updated(action, before.status, current);
-      if (
+      const next =
+        before && current && !error
+          ? before.updated(action, before.status, current)
+          : fileEdit(action)?.first;
+      before?.restoreFocus?.(
+        next,
         action.kind === 'region' &&
-        current?.[action.target.side].some(f => f.path === action.target.file.path)
-      )
-        return;
-      if (before?.restoreFocus) requestAnimationFrame(before.restoreFocus);
+          !!current?.[action.target.side].some(f => f.path === action.target.file.path)
+      );
     },
   });
   function commit(text: string, push: boolean, clear: () => void) {

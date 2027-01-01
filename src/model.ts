@@ -49,8 +49,8 @@ export function changedMessage(original: string, next: string) {
 export type LastCommit = { title: string; short: string; message: string; published: boolean };
 export type Confirm = (label: string, message: string) => boolean | Promise<boolean>;
 export type Status = Revision & {
-  ahead: number;
-  behind: number;
+  ahead?: number;
+  behind?: number;
   staged: Change[];
   changes: Change[];
 };
@@ -118,7 +118,7 @@ export type Edit =
   | { kind: 'amend'; root: string; revision: Revision; message: string; published: boolean }
   | { kind: 'forcePush'; root: string; revision: Revision; lease: string }
   | { kind: 'undo'; root: string; revision: Revision };
-export type CommitResult = { head: string; warning?: string; draft?: string };
+export type CommitResult = { head: string; warning?: string; pushFailed?: true; draft?: string };
 
 export type View = {
   file_tree: boolean;

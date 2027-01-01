@@ -429,7 +429,7 @@ test('SVG previews use the full staged and working sides, even with collapsed co
   const preview = async (side: Side) => {
     const data = await patch({ root, side, file: (await status(root))[side][0]! });
     const item = diffItem(data, true)!;
-    const images = svgImages(path, data, item.fileDiff);
+    const images = svgImages(path, data);
     const decode = (src?: string) => src && decodeURIComponent(src.split(',')[1]!);
     return [decode(images?.before), decode(images?.after), item.annotations?.length];
   };
@@ -623,6 +623,7 @@ test('Push and Pull refuse a different upstream, including a change in a post-co
   await chmod(join(root, hook), 0o755);
   const result = await publish('next');
   expect(result?.warning).toMatch(/Committed locally.*upstream/iu);
+  expect(result?.pushFailed).toBeTrue();
   expect(await command('show', 'HEAD:a')).toBe('next');
   for (const name of ['origin', 'other'])
     expect((await git(join(temp, name), ['rev-parse', 'HEAD'])).trim()).toBe(before.head);
@@ -631,8 +632,12 @@ test('Push and Pull refuse a different upstream, including a change in a post-co
   expect((await publish('retargeted'))?.warning).toMatch(/Committed locally.*destination/iu);
   expect((await git(join(temp, 'origin'), ['rev-parse', 'HEAD'])).trim()).toBe(before.head);
 
-  await unlink(join(root, hook));
   await command('config', '--unset', 'remote.other.pushurl');
+  await write(hook, '#!/bin/sh\necho changed > b\ngit add b\n');
+  const altered = await publish('altered');
+  expect(altered?.warning).toContain('Review');
+  expect(altered?.pushFailed).toBeUndefined();
+  await unlink(join(root, hook));
   expect((await publish('reviewed'))?.warning).toBeUndefined();
   expect(await git(join(temp, 'other'), ['show', 'HEAD:a'])).toBe('reviewed');
   await command('push', '-qu', 'other', 'main:topic/main');
@@ -1136,6 +1141,8 @@ test('Local history remains available when the configured upstream is missing', 
   await command('config', 'branch.main.merge', 'refs/heads/gone');
   const revision = await status(root);
   expect(revision.upstream).toBe('origin/gone');
+  expect(revision.ahead).toBeUndefined();
+  expect(revision.behind).toBeUndefined();
   const snapshot = await history(root, revision);
   expect(snapshot.upstream).toBeUndefined();
   expect((await historyPage(root, snapshot, 'all', 0)).commits[0]?.oid).toBe(revision.head);

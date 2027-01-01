@@ -218,7 +218,11 @@ export async function edit(
         return result;
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        return { ...result, warning: 'Committed locally. Push failed. ' + reason };
+        return {
+          ...result,
+          pushFailed: true,
+          warning: 'Committed locally. Push failed. ' + reason,
+        };
       }
     }
     case 'fetch':

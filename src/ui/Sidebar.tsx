@@ -14,7 +14,7 @@ import {
   TickDouble02Icon,
   Upload01Icon,
 } from '@hugeicons/core-free-icons';
-import { type MouseEvent, type ReactNode, useLayoutEffect, useMemo, useRef } from 'react';
+import { type MouseEvent, type ReactNode, useMemo } from 'react';
 
 import { labels } from '../labels';
 import type { Change, Selection, Side, Status } from '../model';
@@ -30,7 +30,8 @@ import {
   Tool,
   useDelayed,
 } from './controls';
-import { type Callbacks, useOperations, useProgress } from './operations';
+import { rowKey } from './openFile';
+import { type Callbacks, useOperations } from './operations';
 import {
   batchBlocked,
   changeTree,
@@ -39,6 +40,7 @@ import {
   type Layout,
   leaf,
   parent,
+  type RepoProblem,
   rev,
   singleLineLabel,
   type TreeEntry,
@@ -58,14 +60,18 @@ type Props = {
   parentLabel: string | undefined;
   status: Status | undefined;
   error: string | undefined;
-  dismiss: (() => void) | undefined;
+  problems: RepoProblem[] | undefined;
+  pending: string | undefined;
+  dismiss: (issue: RepoProblem) => void;
   layout: Layout;
   tree: boolean;
+  closed: ReadonlySet<string>;
+  toggleFolder: (key: string) => void;
   toggle: Toggle;
   selected: Selection | null;
   select: (s: Selection) => void;
   draft: string;
-  setDraft: (text: string) => void;
+  setDraft: (text: string, replacing?: string) => void;
   showBranches: (status: Status) => void;
   callbacks: Callbacks;
 };
@@ -75,10 +81,11 @@ export function Repository(props: Props) {
     parentLabel,
     status: s,
     error,
+    problems,
+    pending,
     layout: { open },
     toggle,
   } = props;
-  const pending = useProgress(root);
   const progress = useDelayed(!!pending) ? pending : undefined;
   const detached = s?.branch === null;
   const shortHead = s?.head.slice(0, 8) ?? '';
@@ -103,7 +110,7 @@ export function Repository(props: Props) {
               <bdi className='repo-path truncate'>{singleLineLabel(parentLabel)}</bdi>
             )}
           </span>
-          {error && (
+          {(error || problems) && (
             <span
               className='warning'
               role='img'
@@ -127,13 +134,13 @@ export function Repository(props: Props) {
             <span className='truncate'>
               {s.branch === null ? shortHead : singleLineLabel(s.branch)}
             </span>
-            {s.ahead > 0 && (
+            {(s.ahead ?? 0) > 0 && (
               <span>
                 <Icon icon={ArrowUp02Icon} size={12} />
                 {s.ahead}
               </span>
             )}
-            {s.behind > 0 && (
+            {(s.behind ?? 0) > 0 && (
               <span>
                 <Icon icon={ArrowDown02Icon} size={12} />
                 {s.behind}
@@ -153,7 +160,10 @@ export function Repository(props: Props) {
       </div>
       {open && (
         <div className='repo-body'>
-          {error && <Problem text={error} onClose={props.dismiss} />}
+          {error && <Problem text={error} />}
+          {problems?.map(issue => (
+            <Problem key={issue.kind} text={issue.text} onClose={() => props.dismiss(issue)} />
+          ))}
           {s && <Content {...props} status={s} />}
           {!s && !error && <Loading className='hint'>Loading changes…</Loading>}
         </div>
@@ -170,6 +180,8 @@ function Content({
   callbacks,
   layout,
   tree,
+  closed,
+  toggleFolder,
   toggle,
   selected,
   select,
@@ -184,7 +196,7 @@ function Content({
     : s.upstream
       ? undefined
       : labels.noUpstream;
-  const commit = () => actions.commit(draft, false, () => setDraft(''));
+  const commit = (push = false) => actions.commit(draft, push, () => setDraft('', draft));
   return (
     <>
       <div className='composer'>
@@ -192,7 +204,6 @@ function Content({
           rows={1}
           aria-label={`Commit message for ${leaf(root)}`}
           value={draft}
-          disabled={actions.busy}
           onChange={e => setDraft(e.target.value)}
           onKeyDown={e => {
             if (messageShortcut(e) && canCommit) commit();
@@ -206,7 +217,7 @@ function Content({
             disabled={!canCommit}
             title={conflictTitle ?? 'Commit staged changes (⌘Enter in the message field)'}
             aria-keyshortcuts='Meta+Enter'
-            onClick={commit}
+            onClick={() => commit()}
           >
             <Icon icon={Tick02Icon} />
             Commit
@@ -216,7 +227,7 @@ function Content({
             className='secondary'
             disabled={!canCommit || !!pushBlock}
             title={conflictTitle ?? pushBlock ?? `Commit and push to ${s.upstream}`}
-            onClick={() => actions.commit(draft, true, () => setDraft(''))}
+            onClick={() => commit(true)}
           >
             <Icon icon={TickDouble02Icon} />
             Commit +&nbsp;push
@@ -224,7 +235,7 @@ function Content({
           <button
             type='button'
             className='secondary'
-            disabled={!!pushBlock || actions.busy || !s.ahead}
+            disabled={!!pushBlock || actions.busy || (s.ahead ?? 0) === 0}
             onClick={actions.push}
             title={pushBlock ?? `Push to ${s.upstream}`}
           >
@@ -266,6 +277,9 @@ function Content({
             {layout[side] && (
               <FileList
                 files={files}
+                side={side}
+                closed={closed}
+                toggleFolder={toggleFolder}
                 tree={tree}
                 root={root}
                 moveButton={moveButton}
@@ -286,25 +300,46 @@ function Content({
   );
 }
 
+const folderKey = (root: string, side: Side, path: string) =>
+  JSON.stringify([root, side, path + '/']);
+
 function FileList({
   files,
+  side,
+  closed,
+  toggleFolder,
   tree,
   root,
   moveButton,
   render,
 }: {
   files: Change[];
+  side: Side;
+  closed: ReadonlySet<string>;
+  toggleFolder: (key: string) => void;
   tree: boolean;
   root: string;
   moveButton: (files: Change[], folder: string) => ReactNode;
   render: (file: Change) => ReactNode;
 }) {
-  const rows = useMemo(() => (tree ? changeTree(files).nodes : files), [files, tree]);
+  const rows = useMemo(() => {
+    if (!tree) return files;
+    return changeTree(files, path => closed.has(folderKey(root, side, path))).nodes;
+  }, [files, tree, closed, root, side]);
   function row(entry: TreeEntry): ReactNode {
     if (!('children' in entry)) return render(entry);
+    const key = folderKey(root, side, entry.path);
     return (
-      <details className='file-folder' key={entry.path + '/'} open>
-        <summary className='row' title={entry.path}>
+      <details className='file-folder' key={entry.first + '/'} open={!closed.has(key)}>
+        <summary
+          className='row'
+          title={entry.path}
+          onClick={event => {
+            if (event.target instanceof Element && event.target.closest('button')) return;
+            event.preventDefault();
+            toggleFolder(key);
+          }}
+        >
           <Icon icon={ArrowRight01Icon} size={14} />
           <Icon icon={Folder01Icon} />
           <span className='flex-1 truncate'>{singleLineLabel(entry.label)}</span>
@@ -337,28 +372,23 @@ function FileRow({
   actions: ReturnType<typeof useOperations>;
   select: (s: Selection) => void;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!active || !ref.current) return;
-    for (
-      let folder = ref.current.closest('details');
-      folder;
-      folder = folder.parentElement?.closest('details') ?? null
-    )
-      folder.open = true;
-    ref.current.scrollIntoView({ block: 'nearest' });
-  }, [active]);
   const { path, code, oldPath } = file;
   const label = oldPath ? `${oldPath} → ${path}` : path;
   const directory = oldPath ? `← ${oldPath}` : tree ? '' : parent(path);
   return (
-    <div className='row file' ref={ref} data-selected={active || undefined}>
+    <div
+      className='row file'
+      data-row={rowKey({ root, side, path })}
+      data-selected={active || undefined}
+    >
       <button
         type='button'
         title={label}
         className='file-open'
         aria-current={active ? 'true' : undefined}
-        onClick={() => select({ root, side, path })}
+        onClick={() => {
+          if (!active) select({ root, side, path });
+        }}
       >
         <FileIcon path={path} />
         <span className='truncate'>{singleLineLabel(leaf(path))}</span>

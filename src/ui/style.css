@@ -790,7 +790,6 @@ button.zoom-pill {
   flex: 1;
   overflow: auto;
   min-height: 0;
-  overflow-anchor: none;
   user-select: text;
   -webkit-user-select: text;
   --diffs-font-family: var(--mono);

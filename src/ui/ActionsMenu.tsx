@@ -114,7 +114,10 @@ export function ActionsMenu({ repos, statusFor, remove, notify, callbacks, show 
           const [first] = roots;
           if (!first) return null;
           const open = (app: Terminal) =>
-            void api.open({ root: first, app, group: true }).catch(e => notify(message(e)));
+            void api.open({ root: first, app, group: true }).then(
+              () => notify(''),
+              e => notify(message(e))
+            );
           return (
             <>
               {terminalItems(open)}
@@ -128,9 +131,13 @@ export function ActionsMenu({ repos, statusFor, remove, notify, callbacks, show 
         }
         const { root, path } = payload;
         const status = path ? undefined : statusFor(root);
-        const report = (e: unknown) => callbacks.notify(root, message(e));
-        const open = (app: OpenTarget['app']) => void api.open({ root, path, app }).catch(report);
-        const copyHash = (short: boolean) => api.copyHash({ root, short }).catch(report);
+        const settle = (request: Promise<void>) =>
+          request.then(
+            () => callbacks.notify(root, undefined),
+            e => callbacks.notify(root, message(e))
+          );
+        const open = (app: OpenTarget['app']) => void settle(api.open({ root, path, app }));
+        const copyHash = (short: boolean) => settle(api.copyHash({ root, short }));
         return (
           <>
             {!path && (
@@ -271,7 +278,7 @@ function GitItems({
         <Icon icon={Download01Icon} />
         Pull (fast-forward only)
       </MenuItem>
-      {attached && status.behind > 0 && status.upstream?.endsWith('/' + status.branch) && (
+      {attached && (status.behind ?? 0) > 0 && status.upstream?.endsWith('/' + status.branch) && (
         <MenuItem
           destructive
           disabled={busy}

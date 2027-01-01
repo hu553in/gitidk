@@ -11,7 +11,7 @@
     "build": "bun build:web && electrobun build --env=stable && plutil -replace LSMinimumSystemVersion -string 14.0 build/stable-macos-*/GitIDK.app/Contents/Info.plist && codesign --force --deep --sign - build/stable-macos-*/GitIDK.app && codesign --verify --deep --strict build/stable-macos-*/GitIDK.app",
     "build:native": "electrobun prepare && clang -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -Werror -dynamiclib -framework AppKit src/window.m -o .hutch/window.dylib",
     "build:web": "bun build:native && bun scripts/notices.ts && vite build --logLevel warn",
-    "check:all": "bun check:static && bun check:vulns && bun test --coverage && bun run build",
+    "check:all": "bun check:static && bun check:vulns && bun run test && bun run build",
     "check:fix": "bun lint:fix && bun check:all",
     "check:static": "bun lint && lefthook validate && actionlint && bun check && knip",
     "check:static:fix": "bun lint:fix && bun check:static",
@@ -23,7 +23,8 @@
     "prepare": "if [ -n \"${CI:-}\" ] || [ \"${LEFTHOOK:-}\" = \"0\" ]; then exit 0; fi; lefthook install",
     "release:major": "release-it major",
     "release:minor": "release-it minor",
-    "release:patch": "release-it patch"
+    "release:patch": "release-it patch",
+    "test": "bun test --coverage --max-concurrency 4"
   },
   "dependencies": {
     "@hugeicons/core-free-icons": "4.5.2",

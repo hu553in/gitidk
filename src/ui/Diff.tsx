@@ -5,7 +5,12 @@ import {
   UnfoldLessIcon,
   UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons';
-import { canUseWASM, DEFAULT_CODE_VIEW_FILE_METRICS } from '@pierre/diffs';
+import {
+  canUseWASM,
+  DEFAULT_CODE_VIEW_FILE_METRICS,
+  type FileDiffMetadata,
+  type LineAnchor,
+} from '@pierre/diffs';
 import { CodeView, type CodeViewHandle } from '@pierre/diffs/react';
 import { hashKey, skipToken, useQuery } from '@tanstack/react-query';
 import { useShortcut } from '@ui-sdk/react/shortcuts';
@@ -18,6 +23,7 @@ import { menuController } from './ActionsMenu';
 import { api, message, statusQuery } from './api';
 import { FileIcon, type FileState, FileTools, Loading, Problem, StateMark, Tool } from './controls';
 import {
+  diffAnchor,
   diffItem,
   fontZoomGesture,
   markdownDocuments,
@@ -27,7 +33,7 @@ import {
 } from './diffView';
 import { Images, type ImageZoom, ZoomPill } from './Images';
 import { Markdown } from './Markdown';
-import { type Callbacks, sidebarFocusTarget, useOperations } from './operations';
+import { type Callbacks, useOperations } from './operations';
 import type { ViewerMode } from './Palette';
 import { fileOf, leaf, parent, rev, singleLineLabel } from './state';
 
@@ -95,6 +101,12 @@ const options = {
     --diffs-bg-buffer-override: #19191b;
     --diffs-bg-separator-override: #202b36;
   }
+  /* WebKit resets the horizontal scroll of a size container when its rows change.
+     Size line separators from the pane instead. */
+  [data-container-size] { container-type: normal; }
+  [data-overflow=scroll] [data-additions] [data-gutter] [data-separator=line-info] [data-separator-wrapper] {
+    width: calc(50cqi - var(--diffs-gap-inline, var(--diffs-gap-fallback)));
+  }
   [data-separator] { line-height: normal; }
   [data-line-annotation] { z-index: 5; }
   [data-annotation-content] {
@@ -121,9 +133,27 @@ const options = {
   }`,
 } as const;
 
-type VersionedPatch = Patch & { version: number };
+async function loadPatch(target: Target, signal: AbortSignal) {
+  const patch = await api.patch(target);
+  if (signal.aborted) return null;
+  const svg = svgImages(target.file.path, patch);
+  const images = svg ?? patch.images;
+  if (images)
+    await Promise.allSettled(
+      Object.values(images).map(async src => {
+        if (!src) return;
+        const image = new Image();
+        image.src = src;
+        await image.decode();
+      })
+    );
+  return { ...patch, svg };
+}
+
+type PreparedPatch = Patch & { svg: Patch['images'] };
+type VersionedPatch = PreparedPatch & { version: number };
 let patchVersion = 0;
-const versionPatch = (data: Patch | null) => data && { ...data, version: ++patchVersion };
+const versionPatch = (data: PreparedPatch | null) => data && { ...data, version: ++patchVersion };
 
 export function DiffPane({
   selected,
@@ -146,7 +176,7 @@ export function DiffPane({
           const latest = await client.query(statusQuery(root));
           const current = fileOf(latest, selected);
           if (signal.aborted || hashKey([current]) !== hashKey([file])) return null;
-          return await api.patch(target);
+          return await loadPatch(target, signal);
         }
       : skipToken,
     select: versionPatch,
@@ -180,6 +210,12 @@ export function DiffPane({
       data={last?.data}
       error={patch.error}
       pending={pending}
+      suspend={
+        !file ||
+        displayed.root !== root ||
+        displayed.side !== side ||
+        displayed.file.path !== file.path
+      }
       switchSide={(next, keyboard) => {
         restoreStatusFocus.current = keyboard ? next : undefined;
         switchSide(next);
@@ -197,6 +233,7 @@ function DiffView({
   data,
   error,
   pending,
+  suspend,
   split,
   wrap,
   collapsed,
@@ -210,6 +247,7 @@ function DiffView({
   data: VersionedPatch | undefined;
   error: Error | null;
   pending: boolean;
+  suspend: boolean;
   switchSide: (next: Selection, keyboard: boolean) => void;
 }) {
   const { root, side, file } = target;
@@ -221,33 +259,30 @@ function DiffView({
   const codeView = useRef<CodeViewHandle<Region, undefined>>(null);
   const container = useRef<HTMLDivElement>(null);
   const position = useRef(0);
-  const returnToCode = useRef(false);
   const waiting = actions.busy || pending;
+  const [showSource, setSource] = useState<boolean>();
+  const failed = !!data && failedPreview === data.version;
+  const svg = failed ? undefined : data?.svg;
+  const source = showSource ?? !svg;
+  const showingSvg = !!svg && !source;
   const parsed = useMemo(() => {
-    if (!data?.raw) return;
+    if (!data?.raw || showingSvg) return;
     try {
       const item = diffItem(data, collapsed);
       if (item) return { items: [{ ...item, version: data.version }] };
     } catch (e) {
       return { error: message(e) };
     }
-  }, [data, collapsed]);
+  }, [data, collapsed, showingSvg]);
   const items = parsed?.items;
   const detail = items?.[0]?.fileDiff;
-  const [showSource, setSource] = useState<boolean>();
   const [zoomNotice, setZoomNotice] = useState<{ source: boolean; pulse: number }>();
   const imageZoom = useRef<ImageZoom>(null);
   const viewer = useRef<HTMLDivElement>(null);
-  const failed = !!data && failedPreview === data.version;
-  const svg = useMemo(
-    () => (data && detail && !failed ? svgImages(file.path, data, detail) : undefined),
-    [data, detail, failed, file.path]
-  );
   const documents = useMemo(
     () => (data && canUseWASM() ? markdownDocuments(file.path, data, detail) : undefined),
     [data, detail, file.path]
   );
-  const source = showSource ?? !svg;
   const preview = svg ? 'SVG' : !failed && documents ? 'Markdown' : undefined;
   if (data && !preview && showSource === false) setSource(undefined);
   const activePreview = source ? undefined : preview;
@@ -282,7 +317,12 @@ function DiffView({
       toggle: preview
         ? () => {
             setSource(!source);
-            requestAnimationFrame(() => container.current?.focus({ preventScroll: true }));
+            requestAnimationFrame(() => {
+              const image = '.image-pane button:not([aria-current="false"])';
+              (container.current ?? pane.querySelector<HTMLElement>(image))?.focus({
+                preventScroll: true,
+              });
+            });
           }
         : undefined,
     });
@@ -330,6 +370,29 @@ function DiffView({
         behavior: 'instant',
       });
   }, [showingDiff]);
+
+  const item = showingDiff ? items?.[0] : undefined;
+  const reading = useRef<{ diff: FileDiffMetadata; anchor: LineAnchor; top: number }>(undefined);
+  useLayoutEffect(() => {
+    const saved = reading.current;
+    reading.current = undefined;
+    const view = codeView.current?.getInstance();
+    if (!view || !item) return;
+    if (saved && !view.isSearchOpen()) {
+      const anchor = diffAnchor(saved.diff, item, saved.anchor) ?? {
+        type: 'position' as const,
+        position: saved.top,
+      };
+      if (!view.isAtScrollAnchor(anchor)) view.scrollToAnchor(anchor, 'instant');
+    }
+    return () => {
+      if (view.isSearchOpen()) return;
+      const anchor = view.captureScrollAnchor();
+      if (anchor.type === 'line')
+        reading.current = { diff: item.fileDiff, anchor, top: view.getScrollTop() };
+    };
+  }, [item]);
+
   useShortcut(
     !pending && detail && zoomTarget === 'text' ? 'mod+f' : null,
     () => {
@@ -342,12 +405,6 @@ function DiffView({
     },
     { allowInInput: false }
   );
-  useLayoutEffect(() => {
-    if (!returnToCode.current || waiting) return;
-    returnToCode.current = false;
-    if (document.activeElement !== document.body) return;
-    (container.current ?? sidebarFocusTarget(root))?.focus({ preventScroll: true });
-  }, [waiting, root]);
   const blocked = waiting || !data;
   const state: FileState = file.conflict ? 'conflict' : side;
   const stateLabel = stateLabels[state];
@@ -399,13 +456,15 @@ function DiffView({
           <FileTools actions={{ ...actions, busy: blocked }} target={target} header />
         </div>
       </header>
-      {!markdown && (detail ?? data?.images) && data?.note && <p className='hint'>{data.note}</p>}
+      {!markdown && (detail ?? data?.images ?? svg) && data?.note && (
+        <p className='hint'>{data.note}</p>
+      )}
       {failed && !data?.images && (
         <p className='hint' role='status'>
           Could not preview {documents ? 'Markdown' : 'SVG'}. Showing source.
         </p>
       )}
-      <div className='viewer' ref={viewer} inert={pending && !!data}>
+      <div className='viewer' ref={viewer} inert={pending && !!data && suspend}>
         {error ? (
           <Problem text={error.message} />
         ) : markdown && data ? (
@@ -461,9 +520,8 @@ function DiffView({
                   disabled={blocked}
                   label={stage ? 'Stage block' : 'Unstage block'}
                   icon={stage ? Add01Icon : MinusSignIcon}
-                  onClick={event => {
+                  onClick={() => {
                     if (blocked) return;
-                    returnToCode.current = event.detail === 0;
                     actions.run({
                       kind: 'region',
                       target,
