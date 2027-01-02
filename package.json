@@ -8,7 +8,7 @@
   "repository": "https://github.com/hu553in/gitidk",
   "type": "module",
   "scripts": {
-    "build": "bun build:web && electrobun build --env=stable && plutil -replace LSMinimumSystemVersion -string 14.0 build/stable-macos-*/GitIDK.app/Contents/Info.plist && codesign --force --deep --sign - build/stable-macos-*/GitIDK.app && codesign --verify --deep --strict build/stable-macos-*/GitIDK.app",
+    "build": "bun build:web && electrobun build --env=stable && plutil -replace LSMinimumSystemVersion -string 14.0 build/stable-macos-*/GitIDK.app/Contents/Info.plist && plutil -replace CFBundleShortVersionString -string \"$npm_package_version\" build/stable-macos-*/GitIDK.app/Contents/Info.plist && codesign --force --deep --sign - build/stable-macos-*/GitIDK.app && codesign --verify --deep --strict build/stable-macos-*/GitIDK.app",
     "build:native": "electrobun prepare && clang -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -Werror -dynamiclib -framework AppKit src/window.m -o .hutch/window.dylib",
     "build:web": "bun build:native && bun scripts/notices.ts && vite build --logLevel warn",
     "check:all": "bun check:static && bun check:vulns && bun run test && bun run build",
@@ -27,25 +27,25 @@
     "test": "bun test --coverage --max-concurrency 4"
   },
   "dependencies": {
-    "@hugeicons/core-free-icons": "4.5.2",
-    "@hugeicons/react": "1.1.11",
+    "@hugeicons/core-free-icons": "^4.5.2",
+    "@hugeicons/react": "^1.1.11",
     "@pierre/diffs": "1.7.3",
     "@pierre/highlights": "0.7.0",
-    "@pierre/trees": "1.5.0",
-    "@pierre/words": "0.3.0",
+    "@pierre/trees": "^1.5.0",
+    "@pierre/words": "^0.3.0",
     "@tanstack/react-query": "^5.109.0",
     "@ui-sdk/core": "0.1.0-beta.26",
     "@ui-sdk/react": "0.1.0-beta.26",
-    "diff": "10.0.1",
-    "electrobun": "2.0.8",
+    "diff": "^10.0.1",
+    "electrobun": "^2.0.8",
     "p-limit": "^7.3.3",
-    "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "tailwindcss": "4.3.5",
-    "write-file-atomic": "8.0.0"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "write-file-atomic": "^8.0.0"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "4.3.5",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/bun": "^1.5.0",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
@@ -53,7 +53,7 @@
     "knip": "^6.59.0",
     "lefthook": "^2.3.3",
     "release-it": "^21.3.0",
-    "vite": "8.4.6"
+    "vite": "^8.4.6"
   },
   "engines": {
     "node": "^22.23.0 || ^24.22.0 || ^26.12.0"

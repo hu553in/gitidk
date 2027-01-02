@@ -15,11 +15,13 @@ import { discard } from './discard';
 import { branchChoices, commitHash, edit, patch, reviewPush, status } from './git';
 import { details, history, historyPage } from './history';
 import { readMarkdownImages } from './images';
-import { labels } from './labels';
+import { labels, singleLineLabel } from './labels';
 import { externalURL } from './media';
 import type { Action, Bridge, Command, Update, Workspace } from './model';
 import { installedApps, open, revealFile } from './open';
+import { editableText } from './patch';
 import { lastCommit } from './rewrite';
+import { save } from './save';
 import { configurePath } from './shellPath';
 import { clampSidebar, diffFontSize, windowMinHeight, windowMinWidth } from './sizing';
 import { findRoot, loadWorkspace, observe, saveWorkspace, settingsPath } from './workspace';
@@ -31,6 +33,7 @@ const writes = new Map<string | symbol, 'local' | 'transfer'>();
 const watchers = new Map<string, () => void>();
 let workspace = await loadWorkspace();
 let closing = false;
+let unsaved: { root: string; path: string } | null = null;
 
 function registered(root: string) {
   if (!workspace.repos.includes(root)) throw new Error('Repository is no longer open');
@@ -202,22 +205,91 @@ async function changeWorkspace(update: Update) {
   return workspace;
 }
 
-async function confirm(label: string, message: string) {
+async function confirm(label: string, message: string, cancel = 'Cancel') {
   const { response } = await Utils.showMessageBox({
     type: 'warning',
     title: 'GitIDK',
     message,
-    buttons: ['Cancel', label],
+    buttons: [cancel, label],
     cancelId: 0,
     defaultId: 0,
   });
   return response === 1;
 }
 
+let activeSave: Promise<void> | null = null;
+let staleSave: { root: string; path: string; handled: boolean } | null = null;
+let discardPrompt: Promise<boolean> | null = null;
+let guardingUnsaved = false;
+
+async function mayDiscard(autoStale = false) {
+  if (discardPrompt) return await discardPrompt;
+  if (!unsaved) return true;
+  const sameStale =
+    staleSave && staleSave.root === unsaved.root && staleSave.path === unsaved.path
+      ? staleSave
+      : null;
+  if (autoStale && sameStale?.handled) return false;
+  const useStale = autoStale || (!!sameStale && !sameStale.handled);
+  const name = singleLineLabel(unsaved.path);
+  const lead = useStale ? `${name} changed on disk.` : `${name} has unsaved edits.`;
+  discardPrompt = confirm('Discard edits', `${lead} Discard your edits?`, 'Keep editing');
+  try {
+    const discarded = await discardPrompt;
+    if (discarded) {
+      unsaved = null;
+      staleSave = null;
+    } else if (sameStale) {
+      sameStale.handled = true;
+    }
+    return discarded;
+  } finally {
+    discardPrompt = null;
+  }
+}
+
+function guardUnsaved(event: unknown) {
+  if (!unsaved && !activeSave) return false;
+  if (typeof event === 'object' && event !== null && 'response' in event)
+    event.response = { allow: false };
+  if (guardingUnsaved) return true;
+  guardingUnsaved = true;
+  void (async () => {
+    try {
+      if (activeSave) await activeSave;
+      if (!unsaved) {
+        Utils.quit();
+        return;
+      }
+      const discarded = await mayDiscard();
+      if (discarded) Utils.quit();
+      else closing = false;
+    } finally {
+      guardingUnsaved = false;
+    }
+  })();
+  return true;
+}
+
 function perform(action: Action) {
-  const root = registered(
-    action.kind === 'discard' || action.kind === 'region' ? action.target.root : action.root
-  );
+  const root = registered('target' in action ? action.target.root : action.root);
+  if (action.kind === 'save') {
+    const { promise: done, resolve: settle } = Promise.withResolvers<void>();
+    activeSave = done;
+    staleSave = null;
+    return write([root], async () => {
+      await pathReady;
+      const result = await save(action);
+      if (result?.stale)
+        staleSave = { root: action.target.root, path: action.target.file.path, handled: false };
+      else if (unsaved?.root === action.target.root && unsaved.path === action.target.file.path)
+        unsaved = null;
+      return result;
+    }).finally(() => {
+      if (activeSave === done) activeSave = null;
+      settle();
+    });
+  }
   return write([root], async () => {
     await pathReady;
     if (action.kind !== 'discard' && action.kind !== 'discardTracked')
@@ -275,11 +347,13 @@ const rpc = BrowserView.defineRPC<Bridge>({
         registered(target.root);
         return patch(target);
       },
+      editableText: ({ root, path }) => editableText(registered(root), path),
       markdownImages: request => {
         registered(request.root);
         return readMarkdownImages(request);
       },
       edit: perform,
+      mayDiscard: stale => mayDiscard(stale),
       installedApps,
       open: target => {
         registered(target.root);
@@ -295,10 +369,15 @@ const rpc = BrowserView.defineRPC<Bridge>({
       quit: () => {
         Utils.quit();
       },
+      unsaved: next => {
+        unsaved = next;
+        staleSave = null;
+      },
     },
   },
 });
 Electrobun.events.on('before-quit', (event: { response: { allow: boolean } }) => {
+  if (guardUnsaved(event)) return;
   if (writes.size > 0 && (!closing || [...writes.values()].includes('local')))
     event.response = { allow: false };
   closing = true;
@@ -327,6 +406,7 @@ const window = new BrowserWindow({
     y: area.y + Math.round((area.height - height) / 2),
   },
 });
+window.on('will-close', event => void guardUnsaved(event));
 const native = dlopen(import.meta.dir + '/window.dylib', {
   configureWindow: { args: ['ptr', 'double', 'double'], returns: 'void' },
 });

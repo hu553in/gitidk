@@ -1,5 +1,5 @@
-import { lstatSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import * as fs from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 
 import type { Change, Revision, Status } from './model';
 
@@ -14,6 +14,7 @@ const inherited = [
   'SUPER_PREFIX',
   'NAMESPACE',
   'ASKPASS',
+  'LITERAL_PATHSPECS',
   'GLOB_PATHSPECS',
   'NOGLOB_PATHSPECS',
   'ICASE_PATHSPECS',
@@ -38,7 +39,6 @@ export async function run(
     cwd: root,
     env: {
       ...env,
-      GIT_LITERAL_PATHSPECS: '1',
       GIT_TERMINAL_PROMPT: '0',
       SSH_ASKPASS_REQUIRE: 'never',
       GCM_INTERACTIVE: 'never',
@@ -71,6 +71,10 @@ export async function git(root: string, args: string[], input?: string) {
   return decodeGit((await run(root, args, { input }))!);
 }
 
+export function literalPath(path: string) {
+  return ':(literal)' + path;
+}
+
 export function decodeGit(result: Uint8Array) {
   try {
     return utf8.decode(result);
@@ -92,16 +96,86 @@ export function checkPath(path: string) {
     throw new Error('Invalid Git path');
 }
 
-export function checkDirectory(path: string) {
+export function directoryStatus(path: string): 'ok' | 'missing' | 'blocked' {
   for (let dir = path; dir !== dirname(dir); dir = dirname(dir)) {
-    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory())
-      throw new Error('Choose an existing folder without symbolic links.');
+    let info: fs.Stats | undefined;
+    try {
+      info = fs.lstatSync(dir, { throwIfNoEntry: false });
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error ? error.code : undefined;
+      if (code === 'ENOTDIR') return 'blocked';
+      throw error;
+    }
+    if (!info) return 'missing';
+    if (!info.isDirectory()) return 'blocked';
+  }
+  return 'ok';
+}
+
+export function checkDirectory(path: string) {
+  if (directoryStatus(path) !== 'ok')
+    throw new Error('Choose an existing folder without symbolic links.');
+}
+
+export type WorkingFileLimit = { exact: number } | { max: number } | null;
+
+function readBounded(fd: number, limit: number) {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  while (total <= limit) {
+    const chunk = Buffer.allocUnsafe(Math.min(65536, limit + 1 - total));
+    const n = fs.readSync(fd, chunk, 0, chunk.length, null);
+    if (n === 0) return Buffer.concat(chunks, total);
+    chunks.push(n === chunk.length ? chunk : chunk.subarray(0, n));
+    total += n;
+  }
+}
+
+/** Reads a regular working-tree file without following symlinks. Pass null to check without reading. */
+export function readWorkingFile(root: string, path: string, limit: WorkingFileLimit) {
+  checkPath(path);
+  const base = resolve(root);
+  const file = resolve(base, path);
+  if (file !== join(base, path)) throw new Error('Invalid Git path');
+  const parentStatus = directoryStatus(dirname(file));
+  if (parentStatus !== 'ok') return { kind: parentStatus } as const;
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return { kind: 'missing' } as const;
+  if (!stat.isFile()) return { kind: 'blocked' } as const;
+  if (limit === null) return { kind: 'ok' } as const;
+  if ('exact' in limit ? stat.size !== limit.exact : stat.size > limit.max)
+    return { kind: 'mismatch' } as const;
+  let fd: number;
+  try {
+    fd = fs.openSync(
+      file,
+      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
+    );
+  } catch (error) {
+    const code = error instanceof Error && 'code' in error ? error.code : undefined;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { kind: 'missing' } as const;
+    if (code === 'ELOOP') return { kind: 'blocked' } as const;
+    throw error;
+  }
+  try {
+    const info = fs.fstatSync(fd);
+    if (!info.isFile()) return { kind: 'blocked' } as const;
+    if ('exact' in limit ? info.size !== limit.exact : info.size > limit.max)
+      return { kind: 'mismatch' } as const;
+    const cap = 'exact' in limit ? limit.exact : limit.max;
+    const bytes = readBounded(fd, cap);
+    if (!bytes || ('exact' in limit && bytes.length !== limit.exact))
+      return { kind: 'mismatch' } as const;
+    return { kind: 'file', file, bytes } as const;
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
 export async function checkRoot(root: string) {
+  const base = resolve(root);
   const top = (await git(root, ['rev-parse', '--show-toplevel'])).replace(/\n$/u, '');
-  if (!top || realpathSync(top) !== realpathSync(root))
+  if (!top || directoryStatus(base) !== 'ok' || fs.realpathSync(top) !== fs.realpathSync(base))
     throw new Error('The repository root changed. Remove it from the list, then add it again.');
 }
 
@@ -117,7 +191,7 @@ export async function reviewed(root: string, revision: Revision, checkUpstream =
 
 export async function status(root: string): Promise<Status> {
   // Avoid falling back to an enclosing checkout when a folder loses its .git.
-  if (!lstatSync(join(root, '.git'), { throwIfNoEntry: false }))
+  if (!fs.lstatSync(join(root, '.git'), { throwIfNoEntry: false }))
     throw new Error('No Git working tree at ' + root);
   const raw = await git(root, [
     '--no-optional-locks',

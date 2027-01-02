@@ -4,6 +4,9 @@ import type { Selection, Status } from '../src/model';
 import { diffFontSize } from '../src/sizing';
 import {
   displayScale,
+  editorAnchor,
+  editorItemId,
+  editorSource,
   fontZoomGesture,
   imageScale,
   initialImageView,
@@ -24,6 +27,7 @@ import {
   replaces,
   rev,
   singleLineLabel,
+  survivingSide,
 } from '../src/ui/state';
 
 test('Code zoom follows total pixel movement across wheel events', () => {
@@ -192,6 +196,8 @@ test('A file edit replaces problems of other file edits, and only those', () => 
   const stage = { kind: 'files' as const, revision };
   expect(replaces(stage, { kind: 'region', revision })).toBeTrue();
   expect(replaces(stage, { kind: 'discardTracked', revision })).toBeTrue();
+  expect(replaces(stage, { kind: 'save', revision })).toBeTrue();
+  expect(recovered({ kind: 'save', revision }, snapshot('', ''))).toBeFalse();
   expect(replaces(stage, { kind: 'commit', revision })).toBeFalse();
   expect(replaces(stage, { kind: 'push', revision })).toBeFalse();
   expect(replaces({ kind: 'push', revision }, { kind: 'push', revision })).toBeTrue();
@@ -373,5 +379,153 @@ test('Parent paths stay distinct when one is the suffix of another', () => {
     '/me/work/app/': '/me/work',
     '/Users/me/work/app': 'Users/me/work',
     '/work/app/app': 'app',
+  });
+});
+
+test('Save targets unstaged changes and Cancel returns to the surviving side', () => {
+  const root = '/repo';
+  const before = snapshot('AB', 'A');
+  const revision = rev(before);
+  const saveAction = {
+    kind: 'save' as const,
+    target: { root, side: 'changes' as const, file: before.changes[0]! },
+    revision,
+    original: 'a\n',
+    text: 'b\n',
+  };
+  const edit = fileEdit(saveAction)!;
+  expect(edit.first).toEqual({ root, side: 'changes', path: 'A' });
+  expect(afterEdit(edit.first, edit.files, before, snapshot('AB', 'A'))).toEqual({
+    root,
+    side: 'changes',
+    path: 'A',
+  });
+  expect(afterEdit(edit.first, edit.files, before, snapshot('B', 'A'))).toEqual({
+    root,
+    side: 'changes',
+    path: 'B',
+  });
+  expect(afterEdit(edit.first, edit.files, before, snapshot('', 'A'))).toBeNull();
+
+  const sel: Selection = { root, side: 'changes', path: 'A' };
+  expect(survivingSide(snapshot('A', 'A'), sel)).toEqual(sel);
+  expect(survivingSide(snapshot('', 'A'), sel)).toEqual({ root, side: 'staged', path: 'A' });
+  expect(survivingSide(snapshot('', ''), sel)).toBeNull();
+  expect(survivingSide(undefined, sel)).toBeNull();
+});
+
+test('Editor source and scroll anchor map unstaged, staged-only and staged+unstaged', () => {
+  const stagedRaw =
+    'diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,5 +1,4 @@\n a\n-b1\n-b2\n+b\n c\n d\n';
+  const unstagedRaw =
+    'diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,4 +1,4 @@\n a\n b\n-c\n+C\n d\n';
+  const stagedPatch = { raw: stagedRaw, partial: true, edit: {}, version: 1 };
+  const unstagedPatch = { raw: unstagedRaw, partial: true, edit: {}, version: 2 };
+
+  const unstagedSrc = editorSource('f.ts', unstagedPatch, true);
+  expect(unstagedSrc.item.type).toBe('diff');
+  expect(unstagedSrc.text).toBe('a\nb\nC\nd\n');
+
+  const stagedSrc = editorSource('f.ts', stagedPatch, false);
+  expect(stagedSrc.item.type).toBe('file');
+  expect(stagedSrc.text).toBe('a\nb\nc\nd\n');
+  expect(
+    editorSource(
+      'empty.txt',
+      { raw: '', partial: false, empty: 'after', edit: {}, version: 3 },
+      true
+    )
+  ).toEqual({
+    text: '',
+    bom: '',
+    body: '',
+    key: 'file\0',
+    item: {
+      id: editorItemId,
+      edit: true,
+      version: 3,
+      type: 'file',
+      file: { name: 'empty.txt', contents: '' },
+    },
+  });
+
+  // Unstaged diff -> keeps exact side and line.
+  const unstagedDiff = unstagedSrc.item.type === 'diff' ? unstagedSrc.item.fileDiff : undefined;
+  expect(
+    editorAnchor(
+      { type: 'line', id: 'x', side: 'additions', lineNumber: 3, viewportOffset: 12 },
+      unstagedDiff!,
+      'changes',
+      unstagedSrc
+    )
+  ).toEqual({
+    type: 'line',
+    id: editorItemId,
+    side: 'additions',
+    lineNumber: 3,
+    viewportOffset: 12,
+  });
+
+  // Staged-only diff -> maps deletion line after deleted block to plain file line.
+  const stagedDiff = editorSource('f.ts', stagedPatch, true);
+  const stagedMeta = stagedDiff.item.type === 'diff' ? stagedDiff.item.fileDiff : undefined;
+  expect(
+    editorAnchor(
+      { type: 'line', id: 'x', side: 'deletions', lineNumber: 5, viewportOffset: 7 },
+      stagedMeta!,
+      'staged',
+      stagedSrc
+    )
+  ).toEqual({
+    type: 'line',
+    id: editorItemId,
+    side: undefined,
+    lineNumber: 4,
+    viewportOffset: 7,
+  });
+
+  // Staged with unstaged changes -> maps staged new-side line to unstaged deletions (old) side.
+  expect(
+    editorAnchor(
+      { type: 'line', id: 'x', side: 'additions', lineNumber: 3, viewportOffset: 9 },
+      stagedMeta!,
+      'staged',
+      unstagedSrc
+    )
+  ).toEqual({
+    type: 'line',
+    id: editorItemId,
+    side: 'deletions',
+    lineNumber: 3,
+    viewportOffset: 9,
+  });
+
+  // Pure deletion of entire file on staged -> clamps to line 1, never line 0.
+  const clearedRaw = 'diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,2 +0,0 @@\n-a\n-b\n';
+  const clearedSrc = editorSource(
+    'f.ts',
+    { raw: clearedRaw, partial: true, edit: {}, version: 4 },
+    false
+  );
+  const clearedMeta = editorSource(
+    'f.ts',
+    { raw: clearedRaw, partial: true, edit: {}, version: 5 },
+    true
+  );
+  expect(clearedMeta.item.type).toBe('diff');
+  if (clearedMeta.item.type !== 'diff') throw new Error('Expected diff item');
+  expect(
+    editorAnchor(
+      { type: 'line', id: 'x', side: 'deletions', lineNumber: 2, viewportOffset: 0 },
+      clearedMeta.item.fileDiff,
+      'staged',
+      clearedSrc
+    )
+  ).toEqual({
+    type: 'line',
+    id: editorItemId,
+    side: undefined,
+    lineNumber: 1,
+    viewportOffset: 0,
   });
 });

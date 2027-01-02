@@ -1,10 +1,10 @@
-import { lstat, realpath, stat } from 'node:fs/promises';
+import { lstat, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { labels, singleLineLabel } from './labels';
 import { type Change, type Confirm, type Discard, trackedDiscardCandidate } from './model';
-import { checkPath, git, reviewed } from './repository';
+import { checkPath, directoryStatus, git, literalPath, reviewed } from './repository';
 
 const stale = () => new Error('File or index changed. Review the updated diff before discarding.');
 
@@ -14,23 +14,16 @@ async function fileState(root: string, file: Change, device: number) {
   const path = resolve(root, name);
   if (path !== root + '/' + name) throw stale();
   let parent = dirname(path);
-  while (true) {
-    try {
-      if (
-        !(await lstat(parent)).isDirectory() ||
-        (await realpath(parent)).normalize() !== parent.normalize()
-      ) {
-        if (file.code === 'D') return;
-        throw stale();
-      }
-      break;
-    } catch (e) {
-      if (!(e instanceof Error && 'code' in e)) throw e;
-      if (e.code === 'ENOTDIR' && file.code === 'D') return;
-      if (e.code !== 'ENOENT' || parent === root) throw e;
-      parent = dirname(parent);
-    }
+  let parentStatus = directoryStatus(parent);
+  while (parentStatus === 'missing' && parent !== root) {
+    parent = dirname(parent);
+    parentStatus = directoryStatus(parent);
   }
+  if (parentStatus === 'blocked') {
+    if (file.code === 'D') return;
+    throw stale();
+  }
+  if (parentStatus !== 'ok') throw stale();
   const info = await lstat(path).catch((e: NodeJS.ErrnoException) => {
     if (e.code !== 'ENOENT') throw e;
   });
@@ -87,7 +80,7 @@ export async function discard(action: Discard, confirm: Confirm, trash: (file: s
       const { path, code, index } = file;
       if (remove) {
         checkPath(path);
-        if (await git(root, ['ls-files', '--stage', '-z', '--', path])) throw stale();
+        if (await git(root, ['ls-files', '--stage', '-z', '--', literalPath(path)])) throw stale();
       } else {
         const intent =
           code === 'D' && (staged.get(path) === 'D' || (added.has(path) && !staged.has(path)));

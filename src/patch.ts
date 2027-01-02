@@ -3,7 +3,7 @@ import { lstatSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { diffAcceptRejectHunk } from '@pierre/diffs';
+import { diffAcceptRejectHunk, type FileDiffMetadata } from '@pierre/diffs';
 import { createPatch, OMIT_HEADERS } from 'diff';
 
 import { readImages } from './images';
@@ -16,7 +16,9 @@ import {
   checkRoot,
   configValues,
   git,
+  literalPath,
   maxPatch,
+  readWorkingFile,
   run,
 } from './repository';
 
@@ -36,8 +38,17 @@ const args = [
   '--inter-hunk-context=0',
 ];
 const notice = (note: string, raw = ''): Patch => ({ note, raw, partial: false });
+const symlinkMode = /\n((new|deleted) file mode|index .*|old mode|new mode) 120000\n/u;
+const uniformLineEndings = (text: string) =>
+  !/\r(?!\n)/u.test(text) && !(text.includes('\r\n') && /(?:^|[^\r])\n/u.test(text));
+const isAccessError = (error: unknown) => {
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  return code === 'EACCES' || code === 'EPERM';
+};
 
-async function readPatch(target: Target) {
+async function readPatch(
+  target: Target
+): Promise<Patch | { raw: string; partial: true; parsed: FileDiffMetadata; indexText: string }> {
   const { root, file, side } = target;
   const { path, oldPath } = file;
   if (file.conflict)
@@ -58,7 +69,10 @@ async function readPatch(target: Target) {
       return notice('Only regular files and symbolic links can be previewed.');
     opts.push('--no-index');
     paths = ['/dev/null', path === '-' ? './-' : path];
-  } else opts.push(oldPath ? '--find-renames' : '--no-renames');
+  } else {
+    opts.push(oldPath ? '--find-renames' : '--no-renames');
+    paths = paths.map(literalPath);
+  }
   const diff = (lines: number) =>
     run(root, [...args, ...opts, '-U' + lines, '--', ...paths], {
       maxBytes: maxPatch,
@@ -66,9 +80,16 @@ async function readPatch(target: Target) {
     });
   const full = await diff(10_000_000);
   const bytes = full ?? (untracked ? undefined : await diff(3));
-  if (!bytes) return notice('Diff exceeds 5 MiB. Only whole-file actions are available.');
+  if (!bytes)
+    return {
+      ...notice('Diff exceeds 5 MiB. Only whole-file actions are available.'),
+      compact: true,
+    };
   const raw = bytes.toString();
-  if (!raw) return notice(untracked ? 'Empty file.' : 'No textual differences.');
+  if (!raw)
+    return untracked
+      ? { ...notice('Empty file.'), empty: 'after' as const }
+      : notice('No textual differences.');
   const hasHunks = raw.includes('\n@@ ');
   const binary = bytes.includes(0) || raw.includes('\nBinary files ');
   if (binary || (oldPath && !hasHunks)) {
@@ -88,8 +109,7 @@ async function readPatch(target: Target) {
     return { ...notice(note, raw), compact: !full, sourceOnly: !utf8 };
   }
   if (file.submodule) return { ...notice('Submodule commit changed.', raw), sourceOnly: true };
-  if (/\n((new|deleted) file mode|index .*|old mode|new mode) 120000\n/u.test(raw))
-    return { ...notice('Symbolic link.', raw), sourceOnly: true };
+  if (symlinkMode.test(raw)) return { ...notice('Symbolic link.', raw), sourceOnly: true };
   if (!hasHunks) {
     if (raw.includes('\nnew file mode '))
       return { ...notice('Empty file.'), empty: 'after' as const };
@@ -123,9 +143,58 @@ async function readPatch(target: Target) {
   return { raw, partial: true, parsed, indexText };
 }
 
+function editState(
+  { root, file }: Target,
+  shown: Patch,
+  parsed: FileDiffMetadata | undefined
+): Patch['edit'] {
+  if (file.conflict || file.submodule || file.code === 'D') return;
+  if (!shown.raw && shown.empty !== 'after' && !shown.compact) return;
+  if (shown.raw.includes('\ndeleted file mode ') || symlinkMode.test(shown.raw)) return;
+  const text =
+    shown.compact || shown.sourceOnly
+      ? undefined
+      : shown.raw
+        ? (parsed ?? parseSingleFileDiff(shown.raw))?.additionLines.join('')
+        : '';
+  const expected = text === undefined ? undefined : Buffer.from(text);
+  let disk;
+  try {
+    disk = readWorkingFile(root, file.path, expected ? { exact: expected.length } : null);
+  } catch (error) {
+    if (isAccessError(error)) return { reason: 'File on disk cannot be read.' };
+    throw error;
+  }
+  if (disk.kind === 'missing' || disk.kind === 'blocked') return;
+  if (shown.sourceOnly) return { reason: 'Non-UTF-8 text cannot be edited.' };
+  if (shown.compact) return { reason: 'Diff exceeds 5 MiB.' };
+  if (!expected || disk.kind !== 'file' || !disk.bytes.equals(expected))
+    return { reason: 'File on disk differs from the diff.' };
+  // Pierre's editor rewrites the whole file to one kind of line break, LF or CRLF.
+  if (!uniformLineEndings(text!))
+    return { reason: 'Mixed or lone CR line endings cannot be edited.' };
+  return {};
+}
+
+export async function editableText(root: string, path: string): Promise<string | null> {
+  await checkRoot(root);
+  let disk;
+  try {
+    disk = readWorkingFile(root, path, { max: maxPatch });
+  } catch (error) {
+    if (isAccessError(error)) return null;
+    throw error;
+  }
+  if (disk.kind !== 'file' || disk.bytes.includes(0) || !isUtf8(disk.bytes)) return null;
+  const text = disk.bytes.toString();
+  return uniformLineEndings(text) ? text : null;
+}
+
 export async function patch(target: Target): Promise<Patch> {
   const result = await readPatch(target);
-  return 'parsed' in result ? { raw: result.raw, partial: result.partial } : result;
+  const parsed = 'parsed' in result ? result.parsed : undefined;
+  const shown: Patch = parsed ? { raw: result.raw, partial: result.partial } : result;
+  return { ...shown, edit: editState(target, shown, parsed) };
 }
 
 export async function editRegion({ target, region, raw }: Extract<Edit, { kind: 'region' }>) {

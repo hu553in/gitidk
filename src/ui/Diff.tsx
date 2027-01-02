@@ -1,6 +1,5 @@
 import {
   Add01Icon,
-  Cancel01Icon,
   MinusSignIcon,
   UnfoldLessIcon,
   UnfoldMoreIcon,
@@ -12,36 +11,34 @@ import {
   type LineAnchor,
 } from '@pierre/diffs';
 import { CodeView, type CodeViewHandle } from '@pierre/diffs/react';
-import { hashKey, skipToken, useQuery } from '@tanstack/react-query';
+import { hashKey, queryOptions, skipToken, useQuery } from '@tanstack/react-query';
 import { useShortcut } from '@ui-sdk/react/shortcuts';
-import { type CSSProperties, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
 import type { Change, Patch, Region, Selection, Status, Target, Zoom } from '../model';
-import { defaultFontSize } from '../sizing';
 import { menuController } from './ActionsMenu';
 import { api, message, statusQuery } from './api';
-import { FileIcon, type FileState, FileTools, Loading, Problem, StateMark, Tool } from './controls';
+import { FileHeader, type FileState, FileTools, Loading, Problem, Tool } from './controls';
 import {
   diffAnchor,
   diffItem,
-  fontZoomGesture,
+  editorAnchor,
+  editorSource,
   markdownDocuments,
+  nextItemVersion,
+  readCodeScrollLeft,
+  restoreCodeScrollLeft,
   svgImages,
-  zoomBlocked,
-  zoomShortcut,
+  visibleLineAnchor,
 } from './diffView';
+import type { EditSession } from './FileEditor';
 import { Images, type ImageZoom, ZoomPill } from './Images';
 import { Markdown } from './Markdown';
 import { type Callbacks, useOperations } from './operations';
-import type { ViewerMode } from './Palette';
-import { fileOf, leaf, parent, rev, singleLineLabel } from './state';
+import { fileOf, rev } from './state';
+import { useCodeSize, useZoom, type Viewer } from './zoom';
 
-export type Viewer = {
-  zoom: ((action: Zoom) => void) | undefined;
-  preview: ViewerMode['preview'];
-  toggle: (() => void) | undefined;
-};
 type Props = {
   fontSize: number;
   zoomFont: (action: Zoom | number) => void;
@@ -51,6 +48,8 @@ type Props = {
   collapsed: boolean;
   toggle: () => void;
   close: () => void;
+  removing?: boolean;
+  startEdit: (session: EditSession) => void;
   callbacks: Callbacks;
 };
 const stateLabels: Record<FileState, string> = {
@@ -76,7 +75,7 @@ const changeKinds: Record<string, string> = {
 };
 const { spacing } = DEFAULT_CODE_VIEW_FILE_METRICS;
 const paddingTop = 20 - spacing;
-const options = {
+export const codeViewOptions = {
   theme: 'github-dark',
   preferredHighlighter: canUseWASM() ? 'highlights' : 'shiki-js',
   layout: { paddingTop, paddingBottom: 50 - spacing, gap: 0 },
@@ -94,13 +93,19 @@ const options = {
   lineDiffType: 'word-alt',
   tokenizeMaxLineLength: 5000,
   unsafeCSS: `[data-icon-sprite] { display: none; }
-  [data-diff] {
-    --diffs-grid-number-column-width: calc(var(--diffs-min-number-column-width-default) + 3ch + 29px);
+  [data-diff], [data-file] {
+    --diffs-grid-number-column-width: calc(
+      var(--diffs-min-number-column-width, var(--diffs-min-number-column-width-default)) + 3ch + 29px
+    );
     --diffs-bg: #19191b;
     --diffs-bg-context-override: #19191b;
     --diffs-bg-buffer-override: #19191b;
     --diffs-bg-separator-override: #202b36;
   }
+  /* The plain file keeps the text where the diff has it, after the + and - marks.
+     Pierre's editor places its caret and selection without that extra 1ch. */
+  [data-file] [data-line] { padding-inline-start: 2ch; }
+  [data-editor-overlay] > * { margin-inline-start: 1ch; }
   /* WebKit resets the horizontal scroll of a size container when its rows change.
      Size line separators from the pane instead. */
   [data-container-size] { container-type: normal; }
@@ -152,8 +157,25 @@ async function loadPatch(target: Target, signal: AbortSignal) {
 
 type PreparedPatch = Patch & { svg: Patch['images'] };
 type VersionedPatch = PreparedPatch & { version: number };
-let patchVersion = 0;
-const versionPatch = (data: PreparedPatch | null) => data && { ...data, version: ++patchVersion };
+const versionPatch = (data: PreparedPatch | null) =>
+  data && { ...data, version: nextItemVersion() };
+
+export function patchQuery(target: Target | undefined) {
+  return queryOptions({
+    queryKey: ['git', target?.root, 'diff', target?.side, target?.file] as const,
+    queryFn: target
+      ? async ({ client, signal }) => {
+          const latest = await client.query(statusQuery(target.root));
+          const { root, side, file } = target;
+          const current = fileOf(latest, { root, side, path: file.path });
+          if (signal.aborted || hashKey([current]) !== hashKey([target.file])) return null;
+          return await loadPatch(target, signal);
+        }
+      : skipToken,
+    select: versionPatch,
+    gcTime: 0,
+  });
+}
 
 export function DiffPane({
   selected,
@@ -169,19 +191,7 @@ export function DiffPane({
 }) {
   const { root, side } = selected;
   const target = file && { root, side, file };
-  const patch = useQuery({
-    queryKey: ['git', root, 'diff', side, file],
-    queryFn: target
-      ? async ({ client, signal }) => {
-          const latest = await client.query(statusQuery(root));
-          const current = fileOf(latest, selected);
-          if (signal.aborted || hashKey([current]) !== hashKey([file])) return null;
-          return await loadPatch(target, signal);
-        }
-      : skipToken,
-    select: versionPatch,
-    gcTime: 0,
-  });
+  const patch = useQuery(patchQuery(target));
   const [last, setLast] = useState<{ target: Target; data: VersionedPatch }>();
   const displayed = last?.target ?? target;
   const status = displayed && statusFor(displayed.root);
@@ -240,6 +250,8 @@ function DiffView({
   toggle,
   switchSide,
   close,
+  removing = false,
+  startEdit,
   callbacks,
 }: Props & {
   target: Target;
@@ -251,14 +263,13 @@ function DiffView({
   switchSide: (next: Selection, keyboard: boolean) => void;
 }) {
   const { root, side, file } = target;
-  const lineHeight = Math.max(19, Math.round((fontSize * 21) / defaultFontSize));
-  const itemMetrics = useMemo(() => ({ lineHeight }), [lineHeight]);
   const actions = useOperations(root, status, callbacks);
   const stage = side === 'changes';
   const [failedPreview, setFailedPreview] = useState<number>();
   const codeView = useRef<CodeViewHandle<Region, undefined>>(null);
   const container = useRef<HTMLDivElement>(null);
   const position = useRef(0);
+  const horizontal = useRef(0);
   const waiting = actions.busy || pending;
   const [showSource, setSource] = useState<boolean>();
   const failed = !!data && failedPreview === data.version;
@@ -276,7 +287,6 @@ function DiffView({
   }, [data, collapsed, showingSvg]);
   const items = parsed?.items;
   const detail = items?.[0]?.fileDiff;
-  const [zoomNotice, setZoomNotice] = useState<{ source: boolean; pulse: number }>();
   const imageZoom = useRef<ImageZoom>(null);
   const viewer = useRef<HTMLDivElement>(null);
   const documents = useMemo(
@@ -290,73 +300,28 @@ function DiffView({
   const images = failed ? undefined : activePreview === 'SVG' ? svg : data?.images;
   const showingDiff = !!detail && !images && !markdown;
   const zoomTarget = images ? 'image' : showingDiff || markdown ? 'text' : undefined;
-  if (zoomNotice && (zoomTarget !== 'text' || zoomNotice.source !== source))
-    setZoomNotice(undefined);
   const displaySize = markdown ? fontSize + 2 : fontSize;
-  const style: CSSProperties & Record<`--diffs-${string}`, string> = {
-    '--diffs-font-size': `${displaySize}px`,
-    '--diffs-line-height': `${lineHeight}px`,
-  };
-  const zoom = useMemo(() => {
-    const font = fontZoomGesture();
-    return (input: Zoom | WheelEvent) => {
-      if (zoomTarget === 'image') return imageZoom.current?.(input);
-      const action = font(input);
-      if (action === 0) return;
-      zoomFont(action);
-      setZoomNotice(prev => ({ source, pulse: (prev?.pulse ?? 0) + 1 }));
-    };
-  }, [zoomTarget, zoomFont, source]);
-
-  useLayoutEffect(() => {
-    if (pending || (!zoomTarget && !preview)) return;
-    const pane = viewer.current!;
-    setViewer({
-      zoom: zoomTarget ? zoom : undefined,
-      preview: preview && { kind: preview, source },
-      toggle: preview
-        ? () => {
-            setSource(!source);
-            requestAnimationFrame(() => {
-              const image = '.image-pane button:not([aria-current="false"])';
-              (container.current ?? pane.querySelector<HTMLElement>(image))?.focus({
-                preventScroll: true,
-              });
-            });
-          }
-        : undefined,
+  const { itemMetrics, style } = useCodeSize(fontSize, displaySize);
+  const togglePreview = useCallback(() => {
+    setSource(!source);
+    requestAnimationFrame(() => {
+      const image = '.image-pane button:not([aria-current="false"])';
+      (container.current ?? viewer.current?.querySelector<HTMLElement>(image))?.focus({
+        preventScroll: true,
+      });
     });
-    function key(event: KeyboardEvent) {
-      const action = zoomShortcut(event);
-      if (!action || zoomBlocked()) return;
-      event.preventDefault();
-      zoom(action);
-    }
-    function wheel(event: WheelEvent) {
-      if (
-        !event.metaKey ||
-        event.altKey ||
-        event.ctrlKey ||
-        !event.cancelable ||
-        event.defaultPrevented ||
-        !event.deltaY ||
-        Math.abs(event.deltaX) > Math.abs(event.deltaY) ||
-        zoomBlocked(event)
-      )
-        return;
-      if (zoomTarget === 'text') event.preventDefault();
-      zoom(event);
-    }
-    if (zoomTarget) {
-      window.addEventListener('keydown', key);
-      pane.addEventListener('wheel', wheel, { passive: false, capture: true });
-    }
-    return () => {
-      setViewer(undefined);
-      window.removeEventListener('keydown', key);
-      pane.removeEventListener('wheel', wheel, true);
-    };
-  }, [pending, zoomTarget, preview, source, setViewer, zoom]);
+  }, [source]);
+  const { zoom, pulse } = useZoom({
+    viewer,
+    target: zoomTarget,
+    zoomFont,
+    setViewer,
+    pending,
+    imageZoom,
+    preview,
+    source,
+    toggle: togglePreview,
+  });
   useLayoutEffect(() => {
     const pane = container.current;
     if (!showingDiff || !pane) return;
@@ -376,6 +341,8 @@ function DiffView({
   useLayoutEffect(() => {
     const saved = reading.current;
     reading.current = undefined;
+    const savedLeft = horizontal.current;
+    const pane = container.current;
     const view = codeView.current?.getInstance();
     if (!view || !item) return;
     if (saved && !view.isSearchOpen()) {
@@ -385,7 +352,12 @@ function DiffView({
       };
       if (!view.isAtScrollAnchor(anchor)) view.scrollToAnchor(anchor, 'instant');
     }
+    if (savedLeft) {
+      restoreCodeScrollLeft(pane, savedLeft);
+      requestAnimationFrame(() => restoreCodeScrollLeft(pane, savedLeft));
+    }
     return () => {
+      horizontal.current = readCodeScrollLeft(pane);
       if (view.isSearchOpen()) return;
       const anchor = view.captureScrollAnchor();
       if (anchor.type === 'line')
@@ -405,7 +377,38 @@ function DiffView({
     },
     { allowInInput: false }
   );
-  const blocked = waiting || !data;
+  const blocked = waiting || !data || removing;
+  const unstaged = stage ? undefined : fileOf(status, { root, side: 'changes', path: file.path });
+  const working = useQuery(
+    patchQuery(unstaged && { root, side: 'changes' as const, file: unstaged })
+  );
+  const editable = unstaged ? working.data : data;
+  function edit(patch: VersionedPatch) {
+    const editor = editorSource(file.path, patch, stage || !!unstaged);
+    const view = showingDiff ? codeView.current?.getInstance() : undefined;
+    const rawAnchor = view?.captureScrollAnchor();
+    const lineAnchor =
+      rawAnchor?.type === 'line'
+        ? rawAnchor
+        : detail && (detail.hunks[0]?.collapsedBefore ?? 0) > 0 && item
+          ? visibleLineAnchor(container.current, item.id)
+          : undefined;
+    const scrollLeft = showingDiff ? readCodeScrollLeft(container.current) : 0;
+    const gutter = showingDiff
+      ? container.current
+          ?.querySelector('diffs-container')
+          ?.shadowRoot?.querySelector('pre')
+          ?.style.getPropertyValue('--diffs-min-number-column-width-default') || undefined
+      : undefined;
+    startEdit({
+      target: { root, side: 'changes', file: unstaged ?? file },
+      source: editor,
+      status,
+      anchor: lineAnchor && detail ? editorAnchor(lineAnchor, detail, side, editor) : undefined,
+      scrollLeft,
+      gutter,
+    });
+  }
   const state: FileState = file.conflict ? 'conflict' : side;
   const stateLabel = stateLabels[state];
   const changeKind = changeKinds[file.code];
@@ -415,47 +418,41 @@ function DiffView({
   const switchLabel = stage ? 'Switch to staged changes' : 'Switch to unstaged changes';
   return (
     <>
-      <header className='file-header electrobun-webkit-app-region-drag'>
-        <FileIcon path={file.path} />
-        <strong className='truncate' title={file.path}>
-          {singleLineLabel(leaf(file.path))}
-        </strong>
-        <span className='crumb truncate' title={root}>
-          {singleLineLabel([leaf(root), parent(file.path)].filter(Boolean).join(' / '))}
-        </span>
-        <StateMark
-          state={state}
-          label={stateLabel}
-          disabled={pending}
-          title={canSwitch ? `${stateTitle} · ${switchLabel}` : stateTitle}
-          onClick={canSwitch ? event => switchSide(other, event.detail === 0) : undefined}
+      <FileHeader
+        root={root}
+        path={file.path}
+        close={close}
+        mark={{
+          state,
+          label: stateLabel,
+          disabled: pending,
+          title: canSwitch ? `${stateTitle} · ${switchLabel}` : stateTitle,
+          ...(canSwitch ? { onClick: event => switchSide(other, event.detail === 0) } : {}),
+        }}
+      >
+        {showingDiff && (
+          <>
+            <span className='stats'>
+              <b>+{detail.hunks.reduce((sum, h) => sum + h.additionLines, 0)}</b>
+              <i>−{detail.hunks.reduce((sum, h) => sum + h.deletionLines, 0)}</i>
+            </span>
+            {!data?.compact && (
+              <Tool
+                icon={collapsed ? UnfoldMoreIcon : UnfoldLessIcon}
+                label={collapsed ? 'Expand unchanged lines' : 'Collapse unchanged lines'}
+                disabled={pending}
+                onClick={toggle}
+              />
+            )}
+          </>
+        )}
+        <FileTools
+          actions={{ ...actions, busy: blocked }}
+          target={target}
+          edit={editable?.edit && { ...editable.edit, start: () => edit(editable) }}
+          header
         />
-        <Tool
-          className='electrobun-webkit-app-region-no-drag'
-          icon={Cancel01Icon}
-          label='Close diff'
-          onClick={close}
-        />
-        <div className='header-tools electrobun-webkit-app-region-no-drag'>
-          {showingDiff && (
-            <>
-              <span className='stats'>
-                <b>+{detail.hunks.reduce((sum, h) => sum + h.additionLines, 0)}</b>
-                <i>−{detail.hunks.reduce((sum, h) => sum + h.deletionLines, 0)}</i>
-              </span>
-              {!data?.compact && (
-                <Tool
-                  icon={collapsed ? UnfoldMoreIcon : UnfoldLessIcon}
-                  label={collapsed ? 'Expand unchanged lines' : 'Collapse unchanged lines'}
-                  disabled={pending}
-                  onClick={toggle}
-                />
-              )}
-            </>
-          )}
-          <FileTools actions={{ ...actions, busy: blocked }} target={target} header />
-        </div>
-      </header>
+      </FileHeader>
       {!markdown && (detail ?? data?.images ?? svg) && data?.note && (
         <p className='hint'>{data.note}</p>
       )}
@@ -508,7 +505,7 @@ function DiffView({
               }}
               items={items}
               options={{
-                ...options,
+                ...codeViewOptions,
                 itemMetrics,
                 diffStyle: split ? 'split' : 'unified',
                 overflow: wrap ? 'wrap' : 'scroll',
@@ -517,6 +514,7 @@ function DiffView({
                 <Tool
                   size={14}
                   className='region'
+                  data-repeat=''
                   disabled={blocked}
                   label={stage ? 'Stage block' : 'Unstage block'}
                   icon={stage ? Add01Icon : MinusSignIcon}
@@ -541,9 +539,9 @@ function DiffView({
         ) : (
           <Loading className='diff-note'>Loading diff…</Loading>
         )}
-        {zoomNotice && (
+        {pulse !== undefined && (
           <ZoomPill
-            pulse={zoomNotice.pulse}
+            pulse={pulse}
             value={displaySize + ' px'}
             reset='Reset'
             onReset={() => zoom('resetZoom')}
