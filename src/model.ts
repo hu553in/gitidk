@@ -71,6 +71,7 @@ export type Patch = {
   sourceOnly?: boolean;
   empty?: 'before' | 'after';
   images?: FileVersions;
+  edit?: { reason?: string } | undefined;
 };
 export type Region = {
   oldStart: number;
@@ -119,6 +120,7 @@ export type Edit =
   | { kind: 'forcePush'; root: string; revision: Revision; lease: string }
   | { kind: 'undo'; root: string; revision: Revision };
 export type CommitResult = { head: string; warning?: string; pushFailed?: true; draft?: string };
+type ActionResult = Partial<CommitResult> & { stale?: true };
 
 export type View = {
   file_tree: boolean;
@@ -158,7 +160,14 @@ export type Update =
 export type Discard =
   | { kind: 'discard'; target: Target; revision: Revision }
   | { kind: 'discardTracked'; root: string; revision: Revision; files: Change[] };
-export type Action = Edit | Discard;
+export type Save = {
+  kind: 'save';
+  target: Target;
+  revision: Revision;
+  original: string;
+  text: string;
+};
+export type Action = Edit | Discard | Save;
 export type Bridge = {
   bun: {
     requests: {
@@ -182,12 +191,19 @@ export type Bridge = {
       lastCommit: { params: { root: string; revision: Revision }; response: LastCommit };
       copyHash: { params: { root: string; short: boolean }; response: void };
       patch: { params: Target; response: Patch };
+      editableText: { params: { root: string; path: string }; response: string | null };
       markdownImages: { params: MarkdownImages; response: (string | null)[] };
-      edit: { params: Action; response: CommitResult | undefined };
+      edit: { params: Action; response: ActionResult | undefined };
+      mayDiscard: { params: boolean; response: boolean };
       installedApps: { params: undefined; response: InstalledApp[] };
       open: { params: OpenTarget; response: void };
     };
-    messages: { copy: string; quit: boolean; openExternal: string };
+    messages: {
+      copy: string;
+      quit: boolean;
+      openExternal: string;
+      unsaved: { root: string; path: string } | null;
+    };
   };
   webview: {
     requests: never;

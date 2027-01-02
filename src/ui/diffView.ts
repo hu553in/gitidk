@@ -1,7 +1,14 @@
-import type { CodeViewDiffItem, FileDiffMetadata, LineAnchor, SelectionSide } from '@pierre/diffs';
+import {
+  type CodeViewDiffItem,
+  type CodeViewItem,
+  type FileDiffMetadata,
+  type LineAnchor,
+  processFile,
+  type SelectionSide,
+} from '@pierre/diffs';
 
 import { isSvg } from '../media';
-import type { FileVersions, Patch, Region, Zoom } from '../model';
+import type { FileVersions, Patch, Region, Side, Zoom } from '../model';
 import { locateRegions, parseSingleFileDiff } from '../regions';
 
 export function markdownDocuments(
@@ -86,8 +93,7 @@ export function zoomBlocked(wheel?: WheelEvent) {
     active = active.shadowRoot.activeElement;
   return (
     !!document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]') ||
-    (active instanceof HTMLElement &&
-      (active.isContentEditable || active.matches('input, textarea, select')))
+    (active instanceof HTMLElement && active.matches('input, textarea, select'))
   );
 }
 
@@ -240,5 +246,141 @@ export function diffItem(patch: Patch, collapsed: boolean): CodeViewDiffItem<Reg
           metadata,
         }))
       : [],
+  };
+}
+
+const splitBom = (text: string) =>
+  text.startsWith('\uFEFF') ? { bom: '\uFEFF', body: text.slice(1) } : { bom: '', body: text };
+
+export const editorItemId = 'edit';
+export type EditorSource = {
+  /** Exact UTF-8 text on disk, including any leading BOM. */
+  text: string;
+  /** Leading UTF-8 BOM stripped from the editor buffer and restored on save. */
+  bom: string;
+  /** Editor buffer contents without any leading BOM. */
+  body: string;
+  /** Presentation mode and baseline key so clean refreshes update diff colors on stage/unstage. */
+  key: string;
+  item: CodeViewItem<undefined>;
+};
+
+let itemVersion = 0;
+export const nextItemVersion = () => ++itemVersion;
+
+export function plainEditorSource(path: string, text: string, version: number): EditorSource {
+  const { bom, body } = splitBom(text);
+  return {
+    text,
+    bom,
+    body,
+    key: `file\0${text}`,
+    item: {
+      id: editorItemId,
+      edit: true,
+      version,
+      type: 'file',
+      file: { name: path, contents: body },
+    },
+  };
+}
+
+/** What the editor shows: the new side of a patch, with its old side for the colors when asked. */
+export function editorSource(
+  path: string,
+  { raw, version }: Patch & { version: number },
+  colored: boolean
+): EditorSource {
+  const file = parseSingleFileDiff(raw);
+  const text = file?.additionLines.join('') ?? '';
+  const { bom, body } = splitBom(text);
+  if (!colored || !file) return plainEditorSource(path, text, version);
+  const fileDiff = processFile(raw, {
+    oldFile: {
+      name: file.prevName ?? file.name,
+      contents: splitBom(file.deletionLines.join('')).body,
+    },
+    newFile: { name: file.name, contents: body },
+    disableLineMatching: true,
+  });
+  return fileDiff
+    ? {
+        text,
+        bom,
+        body,
+        key: `diff\0${raw}`,
+        item: { id: editorItemId, edit: true, version, type: 'diff', fileDiff },
+      }
+    : plainEditorSource(path, text, version);
+}
+
+export function readCodeScrollLeft(pane: HTMLElement | null) {
+  const columns = pane
+    ?.querySelector('diffs-container')
+    ?.shadowRoot?.querySelectorAll<HTMLElement>('[data-code]');
+  return columns ? Math.max(0, ...Array.from(columns, el => el.scrollLeft)) : 0;
+}
+
+/** Restores horizontal scroll via the widest column so split scroll sync never clamps it back. */
+export function restoreCodeScrollLeft(pane: HTMLElement | null, left: number) {
+  if (!left) return;
+  const columns = Array.from(
+    pane
+      ?.querySelector('diffs-container')
+      ?.shadowRoot?.querySelectorAll<HTMLElement>('[data-code]') ?? []
+  );
+  const widest = columns.reduce<HTMLElement | undefined>(
+    (best, col) =>
+      !best || col.scrollWidth - col.clientWidth > best.scrollWidth - best.clientWidth ? col : best,
+    undefined
+  );
+  if (widest) widest.scrollLeft = left;
+}
+
+/** First visible code line anchor when CodeView returns a position anchor at scrollTop 0. */
+export function visibleLineAnchor(pane: HTMLElement | null, id: string): LineAnchor | undefined {
+  const root = pane?.querySelector('diffs-container')?.shadowRoot;
+  if (!pane || !root) return;
+  const top = pane.getBoundingClientRect().top;
+  const row = Array.from(root.querySelectorAll<HTMLElement>('[data-content] [data-line]')).find(
+    el => el.getBoundingClientRect().bottom > top
+  );
+  if (!row) return;
+  const lineNumber = Number(row.dataset['line']);
+  if (!Number.isInteger(lineNumber) || lineNumber < 1) return;
+  const side =
+    row.dataset['lineType'] === 'change-deletion' || row.closest('[data-deletions]')
+      ? 'deletions'
+      : 'additions';
+  return {
+    type: 'line',
+    id,
+    side,
+    lineNumber,
+    viewportOffset: row.getBoundingClientRect().top - top,
+  };
+}
+
+/** The same line in the editor. The new side of a staged diff is the old side of the unstaged one. */
+export function editorAnchor(
+  anchor: LineAnchor,
+  shown: FileDiffMetadata,
+  side: Side,
+  { item }: EditorSource
+): LineAnchor {
+  if (side === 'changes') return { ...anchor, id: editorItemId };
+  let { lineNumber } = anchor;
+  if (anchor.side === 'deletions') {
+    const region = locateRegions(shown).findLast(r => r.region.oldStart <= lineNumber)?.region;
+    if (region) {
+      const after = lineNumber - region.oldStart - region.oldCount;
+      lineNumber = region.newStart + (after < 0 ? 0 : region.newCount + after);
+    }
+  }
+  return {
+    ...anchor,
+    id: editorItemId,
+    side: item.type === 'diff' ? 'deletions' : undefined,
+    lineNumber: Math.max(1, Math.min(lineNumber, shown.additionLines.length)),
   };
 }

@@ -329,27 +329,28 @@ function FileList({
   function row(entry: TreeEntry): ReactNode {
     if (!('children' in entry)) return render(entry);
     const key = folderKey(root, side, entry.path);
+    const open = !closed.has(key);
     return (
-      <details className='file-folder' key={entry.first + '/'} open={!closed.has(key)}>
-        <summary
-          className='row'
-          title={entry.path}
-          onClick={event => {
-            if (event.target instanceof Element && event.target.closest('button')) return;
-            event.preventDefault();
-            toggleFolder(key);
-          }}
-        >
-          <Icon icon={ArrowRight01Icon} size={14} />
-          <Icon icon={Folder01Icon} />
-          <span className='flex-1 truncate'>{singleLineLabel(entry.label)}</span>
+      <div className='file-folder' data-open={open || undefined} key={entry.first + '/'}>
+        <div className='row folder-row'>
+          <button
+            type='button'
+            className='folder-open'
+            title={entry.path}
+            aria-expanded={open}
+            onClick={() => toggleFolder(key)}
+          >
+            <Icon icon={ArrowRight01Icon} size={14} />
+            <Icon icon={Folder01Icon} />
+            <span className='flex-1 truncate'>{singleLineLabel(entry.label)}</span>
+          </button>
           <span className='inline-tools'>
             {moveButton(entry.files, entry.path)}
             <More root={root} path={entry.path} folder />
           </span>
-        </summary>
-        {entry.children.map(row)}
-      </details>
+        </div>
+        <div hidden={!open}>{entry.children.map(row)}</div>
+      </div>
     );
   }
   return rows.map(row);

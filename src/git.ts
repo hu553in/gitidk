@@ -6,7 +6,15 @@ import { checkOid, history } from './history';
 import { labels } from './labels';
 import type { CommitResult, Confirm, Edit, PushReview, Revision, Status } from './model';
 import { editRegion } from './patch';
-import { checkPath, checkRoot, configValues, git, reviewed, status } from './repository';
+import {
+  checkPath,
+  checkRoot,
+  configValues,
+  git,
+  literalPath,
+  reviewed,
+  status,
+} from './repository';
 import { amend, undo } from './rewrite';
 
 export { git, status } from './repository';
@@ -86,12 +94,19 @@ async function editFiles(action: Extract<Edit, { kind: 'files' }>, s: Status) {
   }
   if (paths.size === 0) throw new Error('Submodule contains only uncommitted changes.');
   if (stage && files[0]?.conflict)
-    await git(root, ['diff', '--check', '--no-ext-diff', '--no-textconv', '--', files[0].path]);
+    await git(root, [
+      'diff',
+      '--check',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--',
+      literalPath(files[0].path),
+    ]);
   const command = stage ? ['add'] : ['reset', '-q'];
   await git(
     root,
     [...command, '--pathspec-from-file=-', '--pathspec-file-nul'],
-    [...paths].join('\0') + '\0'
+    [...paths].map(literalPath).join('\0') + '\0'
   );
 }
 

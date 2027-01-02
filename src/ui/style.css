@@ -66,7 +66,6 @@ button:active:not(:disabled) {
   filter: brightness(0.86);
 }
 button:focus-visible,
-summary:focus-visible,
 [role='separator']:focus-visible {
   outline: var(--focus-ring);
   outline-offset: -2px;
@@ -457,7 +456,7 @@ kbd {
   padding-left: 14px;
   position: relative;
 }
-.file-folder[open]::before {
+.file-folder[data-open]::before {
   content: '';
   position: absolute;
   inset: var(--row-height) auto 0 21px;
@@ -468,19 +467,14 @@ kbd {
 .section:has(> .file-folder) .file {
   padding-left: 34px;
 }
-.file-folder > summary {
+.folder-row {
   gap: var(--gap-sm);
   color: #bcbec5;
-  list-style: none;
 }
-.file-folder > summary::-webkit-details-marker {
-  display: none;
-}
-.file-folder > summary > svg {
-  flex-shrink: 0;
+.folder-open > svg {
   color: #9ba9bd;
 }
-.file-folder[open] > summary > svg:first-child {
+.folder-open[aria-expanded='true'] > svg:first-child {
   transform: rotate(90deg);
 }
 .file {
@@ -492,7 +486,8 @@ kbd {
   background: var(--select);
   color: #f6f9ff;
 }
-.file-open {
+.file-open,
+.folder-open {
   height: 100%;
   flex: 1;
   display: flex;
@@ -525,11 +520,11 @@ kbd {
   width: 0;
   overflow: hidden;
 }
-:is(.file, .file-folder > summary):is(
+:is(.file, .folder-row):is(
     :hover,
     :focus-within,
     [data-selected],
-    :has([aria-expanded='true'])
+    :has(.tool[aria-expanded='true'])
   )
   .inline-tools {
   width: auto;
@@ -644,6 +639,15 @@ kbd {
 }
 .file-header button.state-mark:hover:enabled {
   background: var(--hover-strong);
+}
+.file-header .state-mark[data-state='editing'] {
+  height: var(--tool-sm);
+  padding-inline: 8px;
+  border-radius: var(--radius-md);
+  background: #c8353b;
+  color: #fff;
+  font-weight: 560;
+  box-shadow: inset 0 1px #ffffff24;
 }
 .header-tools,
 .stats {
@@ -1355,7 +1359,7 @@ button.zoom-pill {
   .folder .repo-body {
     margin-left: 20px;
   }
-  .file-header .state-mark {
+  .file-header .state-mark:not([data-state='editing']) {
     padding-inline: 2px;
     min-width: 16px;
     min-height: 20px;
@@ -1365,7 +1369,7 @@ button.zoom-pill {
     padding-inline: 2px;
     min-width: var(--tool-sm);
   }
-  .file-header .state-mark span {
+  .file-header .state-mark:not([data-state='editing']) span {
     display: none;
   }
 }

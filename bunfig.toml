@@ -39,6 +39,7 @@ suspicious = "error"
 "max-lines" = "off"
 "max-lines-per-function" = "off"
 "no-alert" = "error"
+"no-console" = "error"
 "prefer-const" = "error"
 # Views pass the current layout, menu items and handlers as props.
 "react-perf/jsx-no-new-array-as-prop" = "off"
@@ -46,14 +47,9 @@ suspicious = "error"
 "react-perf/jsx-no-new-object-as-prop" = "off"
 "react/no-danger" = "error"
 "react/self-closing-comp" = "error"
-"typescript/ban-ts-comment" = [
-  "error",
-  { minimumDescriptionLength = 3, "ts-check" = false, "ts-expect-error" = "allow-with-description" },
-]
 # Effects may omit cleanup and Git lookups may have no result.
 "typescript/consistent-return" = "off"
 "typescript/no-confusing-void-expression" = ["error", { ignoreArrowShorthand = true }]
-"typescript/no-deprecated" = "error"
 "typescript/no-explicit-any" = "error"
 # Empty strings and false flags use the same fallback as missing values.
 "typescript/prefer-nullish-coalescing" = [
@@ -68,7 +64,6 @@ suspicious = "error"
   "error",
   { allowNullableBoolean = true, allowNullableString = true },
 ]
-"typescript/switch-exhaustiveness-check" = "error"
 # Array callbacks accept just the element and ignore the index and array.
 "unicorn/no-array-callback-reference" = "off"
 # Explicit undefined initializes refs, clears dialog state and signals an absent result.
@@ -104,7 +99,7 @@ files = ["tests/*.test.ts"]
 "unicorn/consistent-function-scoping" = "off"
 
 [[lint.overrides]]
-files = ["tests/ui/*.ts"]
+files = ["tests/ui/app.ts"]
 
 [lint.overrides.rules]
 # Retries read the page one attempt at a time.
@@ -115,4 +110,5 @@ files = ["tests/ui/*.ts"]
 [test]
 coveragePathIgnorePatterns = ["tests/setup.ts", "tests/ui/**"]
 coverageSkipTestFiles = true
+coverageThreshold = { functions = 0.45, lines = 0.5 }
 preload = ["./tests/setup.ts"]

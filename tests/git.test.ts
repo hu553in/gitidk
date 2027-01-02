@@ -1,5 +1,16 @@
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from 'bun:test';
-import { chmod, mkdtemp, realpath, rm, symlink, unlink } from 'node:fs/promises';
+import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  truncate,
+  unlink,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -19,8 +30,11 @@ import { details, history, historyPage } from '../src/history';
 import { readMarkdownImages } from '../src/images';
 import { externalURL } from '../src/media';
 import type { Confirm, Side, Status } from '../src/model';
+import { editableText } from '../src/patch';
 import { locateRegions, parseSingleFileDiff } from '../src/regions';
+import { literalPath } from '../src/repository';
 import { lastCommit } from '../src/rewrite';
+import { save as saveFile } from '../src/save';
 import { diffItem, markdownDocuments, svgImages } from '../src/ui/diffView';
 import { rev } from '../src/ui/state';
 
@@ -556,6 +570,111 @@ test('Commit checks the staged blob, runs hooks and keeps later working edits', 
   await chmod(join(root, hook), 0o755);
   expect((await commit(await status(root)))?.warning).toContain('Review');
   expect(await command('show', 'HEAD:b')).toBe('hook\n');
+});
+
+test('Git hooks and required filters do not receive GIT_LITERAL_PATHSPECS and literal pathspecs stay exact', async () => {
+  const remote = join(temp, 'origin.git');
+  const ran = join(root, '.git/hooks.log');
+  await git(temp, ['init', '--bare', '-q', '-b', 'main', remote]);
+  await write('.gitattributes', '*.c filter=check\n');
+  await write('header.h', 'int sample(void);\n');
+  await write('sample.c', 'int main(void) {\n  return 0;\n}\n');
+  await write('ignored.c', 'int ignored(void) { return 0; }\n');
+  await command('config', 'filter.check.clean', 'git grep -q --untracked -I "" -- "*.h" && cat');
+  await command('config', 'filter.check.required', 'true');
+  const script = [
+    '#!/bin/sh',
+    'set -eu',
+    'name=$(basename "$0")',
+    'if [ -z "${GIT_LITERAL_PATHSPECS+x}" ] && [ "$(git grep --untracked -Il "" -- "*.c" ":!ignored.c")" = "sample.c" ]; then',
+    '  printf \'%s:ok\\n\' "$name" >> .git/hooks.log',
+    'else',
+    '  printf \'%s:fail\\n\' "$name" >> .git/hooks.log',
+    '  exit 1',
+    'fi',
+    '',
+  ].join('\n');
+  for (const name of [
+    'pre-commit',
+    'commit-msg',
+    'pre-push',
+    'post-checkout',
+    'post-index-change',
+  ]) {
+    const hookPath = join(root, '.git/hooks', name);
+    await Bun.write(hookPath, script);
+    await chmod(hookPath, 0o755);
+  }
+  const previous = process.env['GIT_LITERAL_PATHSPECS'];
+  process.env['GIT_LITERAL_PATHSPECS'] = '1';
+  try {
+    await move(await status(root), 'changes');
+    expect((await commit(await status(root), 'Initial commit'))?.warning).toBeUndefined();
+    expect(
+      (
+        await edit({
+          kind: 'amend',
+          root,
+          revision: await status(root),
+          message: 'Initial commit (amended)',
+          published: false,
+        })
+      )?.warning
+    ).toBeUndefined();
+    await command('remote', 'add', 'origin', remote);
+    await command('push', '-q', '--no-verify', '-u', 'origin', 'main');
+    await write('sample.c', 'int main(void) {\n  return 1;\n}\n');
+    const changed = await status(root);
+    const sample = changed.changes.find(f => f.path === 'sample.c')!;
+    const p = await patch({ root, side: 'changes', file: sample });
+    const [region] = regions(p.raw);
+    await edit({
+      kind: 'region',
+      target: { root, side: 'changes', file: sample },
+      revision: changed,
+      region: region!,
+      raw: p.raw,
+    });
+    await move(await status(root), 'staged');
+    await move(await status(root), 'changes');
+    expect((await commit(await status(root), 'Second commit'))?.warning).toBeUndefined();
+    await push(root, await status(root));
+    await edit({
+      kind: 'switch',
+      root,
+      revision: await status(root),
+      branch: 'topic',
+      create: true,
+    });
+    expect((await status(root)).branch).toBe('topic');
+    const executed = (await Bun.file(ran).text()).trim().split('\n');
+    expect(executed.every(entry => entry.endsWith(':ok'))).toBeTrue();
+    for (const hookName of [
+      'pre-commit',
+      'commit-msg',
+      'pre-push',
+      'post-checkout',
+      'post-index-change',
+    ])
+      expect(executed).toContain(hookName + ':ok');
+
+    for (const sibling of ['a.ts', 'xb.ts', 'x.ts', 'y.ts']) await write(sibling, sibling + '\n');
+    for (const literal of [':', ':(glob)*.ts', '*.ts', 'x?.ts', '[xy].ts']) {
+      await write(literal, literal + '\n');
+      const before = await status(root);
+      const entry = before.changes.find(f => f.path === literal)!;
+      expect((await patch({ root, side: 'changes', file: entry })).raw).toContain(literal);
+      await move(before, 'changes', [entry]);
+      expect((await status(root)).staged.map(f => f.path)).toEqual([literal]);
+      const stagedEntry = (await status(root)).staged[0]!;
+      expect((await patch({ root, side: 'staged', file: stagedEntry })).raw).toContain(literal);
+      await move(await status(root), 'staged', [stagedEntry]);
+      expect((await status(root)).staged).toEqual([]);
+    }
+  } finally {
+    if (previous === undefined) delete process.env['GIT_LITERAL_PATHSPECS'];
+    else process.env['GIT_LITERAL_PATHSPECS'] = previous;
+  }
 });
 
 test('Push checks the exact branch and destination and never follows tags', async () => {
@@ -1315,7 +1434,7 @@ test('Bulk discard rechecks every tracked file and preserves staged, untracked, 
   await command('add', '.');
   await command('commit', '-qm', 'first');
   await write(name, 'staged');
-  await command('add', name);
+  await command('add', '--', literalPath(name));
   await write(name, 'unstaged');
   await write('ignored', 'keep');
   await write('untracked', 'keep');
@@ -1447,4 +1566,370 @@ test('Bulk discard refuses a replaced directory or index, and tracked-only stagi
   expect((await status(root)).changes).toEqual([{ path: 'untracked', code: '?' }]);
   expect(await command('show', ':a')).toBe('later');
   expect((await status(root)).staged.map(f => f.code)).toEqual(['M', 'D']);
+});
+
+test('Patch editability allows exact UTF-8 LF/CRLF files, explains refusals, and hides unsupported kinds', async () => {
+  const editOf = async (path: string, side: Side = 'changes') => {
+    const file = (await status(root))[side].find(f => f.path === path)!;
+    return (await patch({ root, side, file })).edit;
+  };
+
+  // Ready: untracked, empty new, modified, staged-only, CRLF, BOM, modified-to-empty, rename with content change.
+  await write('lf.txt', 'one\ntwo\n');
+  await write('empty.txt', '');
+  await write('crlf.txt', 'one\r\ntwo\r\n');
+  await write('bom.txt', '\uFEFFhello\r\nworld\r\n');
+  expect(await editOf('lf.txt')).toEqual({});
+  expect(await editOf('empty.txt')).toEqual({});
+  expect(await editOf('crlf.txt')).toEqual({});
+  expect(await editOf('bom.txt')).toEqual({});
+
+  await command('add', 'lf.txt', 'empty.txt', 'crlf.txt', 'bom.txt');
+  expect(await editOf('lf.txt', 'staged')).toEqual({});
+  expect(await editOf('empty.txt', 'staged')).toEqual({});
+  expect(await editOf('crlf.txt', 'staged')).toEqual({});
+  expect(await editOf('bom.txt', 'staged')).toEqual({});
+
+  await command('commit', '-qm', 'base');
+  await write('lf.txt', 'one\nchanged\n');
+  await write('crlf.txt', '');
+  expect(await editOf('lf.txt')).toEqual({});
+  expect(await editOf('crlf.txt')).toEqual({});
+  await command('mv', 'bom.txt', 'renamed-edited.txt');
+  await write('renamed-edited.txt', '\uFEFFhello\r\nedited\r\n');
+  await command('add', 'renamed-edited.txt');
+  expect(await editOf('renamed-edited.txt', 'staged')).toEqual({});
+
+  // Disabled with reason: mixed line endings, lone CR, EOF lone CR, non-UTF-8, Git filter, autocrlf, >5 MiB.
+  await write('mixed.txt', 'a\r\nb\n');
+  await write('cr.txt', 'a\rb\n');
+  await write('eof-cr.txt', 'hello\r');
+  await write('latin1.txt', Buffer.from([0x61, 0xff, 0x0a]));
+  expect((await editOf('mixed.txt'))?.reason).toContain('line endings');
+  expect((await editOf('cr.txt'))?.reason).toContain('line endings');
+  expect((await editOf('eof-cr.txt'))?.reason).toContain('line endings');
+  expect((await editOf('latin1.txt'))?.reason).toContain('UTF-8');
+
+  await write('filtered.txt', 'base\n');
+  await command('add', 'filtered.txt');
+  await command('commit', '-qm', 'filtered base');
+  await command('config', 'filter.mask.clean', 'sed s/secret/clean/g');
+  await write('.git/info/attributes', 'filtered.txt filter=mask\n');
+  await write('filtered.txt', 'secret\n');
+  expect((await editOf('filtered.txt'))?.reason).toContain('differs');
+
+  await write('eol.txt', 'a\nb\n');
+  await command('add', 'eol.txt');
+  await command('commit', '-qm', 'eol');
+  await command('config', 'core.autocrlf', 'true');
+  await write('eol.txt', 'a\r\nc\r\n');
+  expect((await editOf('eol.txt'))?.reason).toContain('differs');
+  await command('config', '--unset', 'core.autocrlf');
+
+  const bigBase = 'line '.repeat(12) + '\n';
+  const big = bigBase.repeat(90_000);
+  await write('big.txt', big);
+  expect((await editOf('big.txt'))?.reason).toContain('5 MiB');
+  await command('add', 'big.txt');
+  await write('big.txt', 'changed\n' + big.slice(bigBase.length));
+  expect((await editOf('big.txt'))?.reason).toContain('5 MiB');
+
+  // Absent: binary, deleted, pure rename, mode change, symlink, nested repo, submodule, conflict.
+  await write('bin.dat', Buffer.from([0x00, 0x01, 0x02]));
+  expect(await editOf('bin.dat')).toBeUndefined();
+  await write('pure-rename.txt', 'same\n');
+  await write('mode.txt', 'same\n');
+  await write('del.txt', 'bye\n');
+  await write('del-empty.txt', '');
+  await symlink('mode.txt', join(root, 'link.txt'));
+  await command('add', 'pure-rename.txt', 'mode.txt', 'del.txt', 'del-empty.txt', 'link.txt');
+  await command('commit', '-qm', 'misc');
+  await command('mv', 'pure-rename.txt', 'pure-renamed.txt');
+  await chmod(join(root, 'mode.txt'), 0o755);
+  await unlink(join(root, 'del.txt'));
+  await unlink(join(root, 'del-empty.txt'));
+  await unlink(join(root, 'link.txt'));
+  await symlink('lf.txt', join(root, 'link.txt'));
+  expect(await editOf('pure-renamed.txt', 'staged')).toBeUndefined();
+  expect(await editOf('mode.txt')).toBeUndefined();
+  expect(await editOf('del.txt')).toBeUndefined();
+  expect(await editOf('del-empty.txt')).toBeUndefined();
+  expect(await editOf('link.txt')).toBeUndefined();
+  expect(
+    (await patch({ root, side: 'changes', file: { path: 'del.txt', code: 'UU', conflict: true } }))
+      .edit
+  ).toBeUndefined();
+  expect(
+    (await patch({ root, side: 'changes', file: { path: 'sub', code: 'M', submodule: true } })).edit
+  ).toBeUndefined();
+  expect(
+    (await patch({ root, side: 'changes', file: { path: 'nested/', code: '?' } })).edit
+  ).toBeUndefined();
+});
+
+test('Save preserves mode, CRLF and BOM, detects stale or missing files, and refuses symlinks', async () => {
+  await write('script.sh', '\uFEFF#!/bin/sh\r\necho one\r\n');
+  await chmod(join(root, 'script.sh'), 0o755);
+  await command('add', 'script.sh');
+  await command('commit', '-qm', 'base');
+  const revision = await status(root);
+  const target = { root, side: 'changes' as const, file: { path: 'script.sh', code: 'M' } };
+  const original = '\uFEFF#!/bin/sh\r\necho one\r\n';
+  const updated = '\uFEFF#!/bin/sh\r\necho two\r\n';
+
+  // Succeeds even after HEAD moves, keeps mode, and leaves index alone.
+  await command('commit', '--allow-empty', '-qm', 'other commit');
+  expect(
+    await saveFile({ kind: 'save', target, revision, original, text: updated })
+  ).toBeUndefined();
+  expect(await Bun.file(join(root, 'script.sh')).bytes()).toEqual(Buffer.from(updated));
+  expect((await lstat(join(root, 'script.sh'))).mode & 0o777).toBe(0o755);
+  expect(await command('show', ':script.sh')).toBe(original);
+
+  // Stale when bytes on disk changed.
+  expect(await saveFile({ kind: 'save', target, revision, original, text: 'overwrite\n' })).toEqual(
+    {
+      stale: true,
+    }
+  );
+  expect(await Bun.file(join(root, 'script.sh')).bytes()).toEqual(Buffer.from(updated));
+
+  // Stale when file or parent folder is gone.
+  await unlink(join(root, 'script.sh'));
+  expect(
+    await saveFile({ kind: 'save', target, revision, original: updated, text: 'x\n' })
+  ).toEqual({
+    stale: true,
+  });
+  expect(await Bun.file(join(root, 'script.sh')).exists()).toBeFalse();
+
+  // Refuses symlinked parent folder and symlink file without touching external target.
+  const outside = join(temp, 'outside');
+  await mkdir(outside, { recursive: true });
+  await Bun.write(join(outside, 'secret.txt'), 'keep\n');
+  await symlink(outside, join(root, 'linked-dir'));
+  await symlink(join(outside, 'secret.txt'), join(root, 'linked-file.txt'));
+  await expect(
+    saveFile({
+      kind: 'save',
+      target: { root, side: 'changes', file: { path: 'linked-dir/secret.txt', code: '?' } },
+      revision,
+      original: 'keep\n',
+      text: 'pwned\n',
+    })
+  ).rejects.toThrow('symbolic link');
+  await expect(
+    saveFile({
+      kind: 'save',
+      target: { root, side: 'changes', file: { path: 'linked-file.txt', code: '?' } },
+      revision,
+      original: 'keep\n',
+      text: 'pwned\n',
+    })
+  ).rejects.toThrow('symbolic link');
+  expect(await Bun.file(join(outside, 'secret.txt')).text()).toBe('keep\n');
+
+  // Refuses a registered root replaced by a symlink to another checkout.
+  const otherCheckout = join(temp, 'other-checkout');
+  await mkdir(otherCheckout, { recursive: true });
+  await git(otherCheckout, ['init', '-q', '-b', 'main']);
+  await Bun.write(join(otherCheckout, 'f.txt'), 'same\n');
+  const linkedRoot = join(temp, 'linked-root');
+  await symlink(otherCheckout, linkedRoot);
+  await expect(
+    saveFile({
+      kind: 'save',
+      target: { root: linkedRoot, side: 'changes', file: { path: 'f.txt', code: '?' } },
+      revision,
+      original: 'same\n',
+      text: 'hijacked\n',
+    })
+  ).rejects.toThrow('root changed');
+  expect(await Bun.file(join(otherCheckout, 'f.txt')).text()).toBe('same\n');
+
+  // editableText reads clean regular UTF-8 files and rejects binary, non-UTF-8, mixed endings, symlinks, missing, and >5 MiB without reading.
+  await write('clean.txt', 'hello\r\nworld\r\n');
+  await write('clean-mixed.txt', 'a\r\nb\n');
+  await write('clean-bin.dat', Buffer.from([0, 1, 2]));
+  await write('huge.txt', '');
+  await truncate(join(root, 'huge.txt'), 1024 * 1024 * 1024);
+  expect(await editableText(root, 'clean.txt')).toBe('hello\r\nworld\r\n');
+  expect(await editableText(root, 'clean-mixed.txt')).toBeNull();
+  expect(await editableText(root, 'clean-bin.dat')).toBeNull();
+  expect(await editableText(root, 'linked-file.txt')).toBeNull();
+  expect(await editableText(root, 'missing.txt')).toBeNull();
+  const realRead = fs.readSync;
+  const readSpy = spyOn(fs, 'readSync');
+  try {
+    expect(await editableText(root, 'clean.txt')).toBe('hello\r\nworld\r\n');
+    expect(readSpy).toHaveBeenCalled();
+    readSpy.mockClear();
+    expect(await editableText(root, 'huge.txt')).toBeNull();
+    expect(readSpy).not.toHaveBeenCalled();
+
+    // Concurrent file growth past maxPatch stops reading at maxPatch + 1 bytes and returns null.
+    const growingPath = join(root, 'growing.txt');
+    await write('growing.txt', '0123456789');
+    readSpy.mockImplementationOnce(
+      (
+        fd,
+        buffer,
+        offset?: number | fs.ReadOptions,
+        length?: number,
+        position?: fs.ReadPosition | null
+      ) => {
+        fs.truncateSync(growingPath, 1024 * 1024 * 1024);
+        return typeof offset === 'number'
+          ? realRead(fd, buffer, offset, length ?? 0, position ?? null)
+          : realRead(fd, buffer, offset);
+      }
+    );
+    try {
+      expect(await editableText(root, 'growing.txt')).toBeNull();
+      const totalRead = readSpy.mock.results.reduce(
+        (sum, r) => sum + (typeof r.value === 'number' ? r.value : 0),
+        0
+      );
+      expect(totalRead).toBeLessThanOrEqual(5 * 1024 * 1024 + 1);
+    } finally {
+      await unlink(growingPath);
+    }
+  } finally {
+    readSpy.mockRestore();
+    await unlink(join(root, 'huge.txt'));
+  }
+
+  // Unreadable working copy still loads a valid staged diff with a disabled Edit reason, while editableText returns null and Save fails explicitly.
+  await write('locked.ts', 'staged v1\n');
+  await command('add', 'locked.ts');
+  await chmod(join(root, 'locked.ts'), 0o000);
+  try {
+    const lockedTarget = {
+      root,
+      side: 'staged' as const,
+      file: { path: 'locked.ts', code: 'A' },
+    };
+    const lockedPatch = await patch(lockedTarget);
+    expect(lockedPatch.raw).toContain('+staged v1');
+    expect(lockedPatch.edit).toEqual({ reason: 'File on disk cannot be read.' });
+    expect(await editableText(root, 'locked.ts')).toBeNull();
+    await expect(
+      saveFile({
+        kind: 'save',
+        target: { root, side: 'changes', file: { path: 'locked.ts', code: 'M' } },
+        revision,
+        original: 'staged v1\n',
+        text: 'nope\n',
+      })
+    ).rejects.toThrow();
+  } finally {
+    await chmod(join(root, 'locked.ts'), 0o644);
+  }
+
+  // Replacing an ancestor directory with a regular file keeps staged patches readable without ENOTDIR.
+  await mkdir(join(root, 'outer/inner'), { recursive: true });
+  await write('outer/inner/file.txt', 'foo\n');
+  await write('outer/other.txt', 'foo\n');
+  await command('add', 'outer/inner/file.txt', 'outer/other.txt');
+  await command('commit', '-qm', 'nested base');
+  await write('outer/inner/file.txt', 'bar\n');
+  await write('outer/other.txt', 'bar\n');
+  await command('add', 'outer/inner/file.txt', 'outer/other.txt');
+  await rm(join(root, 'outer'), { recursive: true, force: true });
+  await write('outer', 'now a file\n');
+  for (const nestedPath of ['outer/other.txt', 'outer/inner/file.txt']) {
+    const nestedTarget = {
+      root,
+      side: 'staged' as const,
+      file: { path: nestedPath, code: 'M' },
+    };
+    const nestedPatch = await patch(nestedTarget);
+    expect(nestedPatch.raw).toContain('+bar');
+    expect(nestedPatch.edit).toBeUndefined();
+    expect(await editableText(root, nestedPath)).toBeNull();
+    await expect(
+      saveFile({
+        kind: 'save',
+        target: nestedTarget,
+        revision,
+        original: 'bar\n',
+        text: 'baz\n',
+      })
+    ).rejects.toThrow('symbolic link or non-regular file');
+  }
+});
+
+test('Case-only rename of a registered root keeps patch, editableText, Save, and Discard working on case-insensitive volumes', async () => {
+  const upperRoot = join(temp, 'CaseRepo');
+  const lowerRoot = join(temp, 'caserepo');
+  await git(temp, ['init', '-q', '-b', 'main', upperRoot]);
+  await Bun.write(join(upperRoot, 'note.txt'), 'before\n');
+  await git(upperRoot, ['add', 'note.txt']);
+  await git(upperRoot, ['commit', '-qm', 'base']);
+  await Bun.write(join(upperRoot, 'note.txt'), 'edited\n');
+  await Bun.write(join(upperRoot, 'extra.txt'), 'untracked\n');
+  fs.renameSync(upperRoot, lowerRoot);
+
+  // On case-sensitive volumes the old spelling no longer resolves to the renamed directory.
+  if (!fs.lstatSync(upperRoot, { throwIfNoEntry: false })) {
+    await expect(status(upperRoot)).rejects.toThrow('No Git working tree');
+    return;
+  }
+
+  const caseStatus = await status(upperRoot);
+  const caseTarget = {
+    root: upperRoot,
+    side: 'changes' as const,
+    file: { path: 'note.txt', code: 'M' },
+  };
+  expect((await patch(caseTarget)).edit).toEqual({});
+  expect(await editableText(upperRoot, 'note.txt')).toBe('edited\n');
+  expect(
+    await saveFile({
+      kind: 'save',
+      target: caseTarget,
+      revision: caseStatus,
+      original: 'edited\n',
+      text: 'after\n',
+    })
+  ).toBeUndefined();
+  expect(await Bun.file(join(lowerRoot, 'note.txt')).text()).toBe('after\n');
+
+  const trashed: string[] = [];
+  const allow: Confirm = () => Promise.resolve(true);
+  await discard(
+    {
+      kind: 'discard',
+      target: { root: upperRoot, side: 'changes', file: { path: 'extra.txt', code: '?' } },
+      revision: await status(upperRoot),
+    },
+    allow,
+    file => {
+      trashed.push(file);
+      return true;
+    }
+  );
+  expect(trashed).toEqual([join(upperRoot, 'extra.txt')]);
+  await unlink(join(lowerRoot, 'extra.txt'));
+
+  const singleStatus = await status(upperRoot);
+  await discard(
+    {
+      kind: 'discard',
+      target: { root: upperRoot, side: 'changes', file: singleStatus.changes[0]! },
+      revision: singleStatus,
+    },
+    allow,
+    () => false
+  );
+  expect(await Bun.file(join(lowerRoot, 'note.txt')).text()).toBe('before\n');
+
+  await Bun.write(join(lowerRoot, 'note.txt'), 'bulk\n');
+  const bulkStatus = await status(upperRoot);
+  await discard(
+    { kind: 'discardTracked', root: upperRoot, revision: bulkStatus, files: bulkStatus.changes },
+    allow,
+    () => false
+  );
+  expect(await Bun.file(join(lowerRoot, 'note.txt')).text()).toBe('before\n');
 });

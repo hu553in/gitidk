@@ -7,8 +7,6 @@ a folder, or a single block of a diff, then commit and push from the same sideba
 
 GitIDK runs Git locally and displays diffs in the system WebKit view.
 
-[Planned changes and open questions](https://github.com/hu553in/gitidk/issues)
-
 ## Install
 
 GitIDK requires Apple silicon, macOS 14 or later and Safari 17.4 or later for its system WebKit
@@ -87,28 +85,45 @@ in that section. Otherwise, GitIDK opens the next file in the same section, or t
 you reached the end. When the section is empty, the diff closes. Click **×** in the header to close
 it at any time.
 
+### Edit files
+
+Click the pencil button in the diff header to edit the working copy on disk without changing the Git
+index. Editing is available when the file on disk is a regular UTF-8 file whose bytes match the diff
+and whose line endings are all LF or all CRLF, within the 5 MiB diff limit. Binary, deleted,
+conflicted files, symbolic links, submodules, mode-only changes, and pure renames cannot be edited
+here.
+
+Unstaged diffs open with diff colors; staged files that also have unstaged changes open the unstaged
+version; staged-only files open as plain text. SVG and Markdown previews open as source. The whole
+file is shown without collapsed lines, and **⌘F**, **⌘K**, wrap, side-by-side, and zoom continue to
+work.
+
+Click **Save** or press **⌘S** to write the file and open its unstaged diff. If the file now matches
+the index, GitIDK moves to the next file.
+
+Click **Cancel** to return to the diff. If you have unsaved edits when leaving, or when you save
+after the file changed on disk, GitIDK asks whether to keep editing or discard your edits. GitIDK
+checks that the file on disk still matches before saving, though another process can still modify it
+in the moment before the replacement completes. Sidebar Git actions remain available while editing.
+
 ### Zoom the open diff
 
 Press **⌘+** or **⌘=** to zoom in, **⌘−** to zoom out, and **⌘0** to reset. You can also hold **⌘**
-and scroll over the diff, or use **View** or **⌘K**. In text diffs, zoom changes the code font
-across repositories. GitIDK remembers the size between 10.5 and 24.5 px. Reset restores 12.5 px.
+and scroll, or use **View** or **⌘K**. While a text field has focus, zoom shortcuts and the **View**
+zoom commands do nothing; **⌘K** and **⌘**-scrolling over the diff still zoom.
 
-When a text field has focus, use **⌘K** to zoom. Zoom shortcuts and the **View** zoom commands are
-inactive while you type.
+In text diffs and the file editor, zoom sets the code font for all repositories, from 10.5 to 24.5
+px. The default is 12.5 px. GitIDK remembers the size.
 
-Images start at **Fit**, which leaves small images at their original size. Click a detail to zoom in
-or **⌥-click** to zoom out. Hold **⌘** and scroll to zoom around the pointer. Scroll without **⌘**
-to pan.
+Images open at **Fit**, which leaves small images at their original size. Click a detail to zoom in,
+**⌥-click** to zoom out, and scroll without **⌘** to pan. Hover near the bottom of an image pair or
+a zoomed image to see the scale.
 
-When both images are present, the old one appears on the left and the new one on the right. Each
-side pans and zooms independently. An outline marks the active side, initially the right. Click,
-scroll, or focus an image to direct commands to it. Press **⌘0** to fit the active side.
+Modified images show the old version on the left and the new one on the right. Each side zooms and
+pans independently, and its **Fit** button resets only that side. Commands apply to the outlined
+side, initially the right. Click, scroll, or focus an image to select it.
 
-Move the pointer near the bottom of the viewer to compare both scales, even at **Fit**. Narrow views
-hide the pixel dimensions. Click **Fit** on either image to reset just that side.
-
-Added and deleted files show one image. Hover near the bottom to see its scale when zoomed in. Zoom
-resets when the image changes, you open another file, or you switch between staged and unstaged
+Zoom resets when the image changes, you open another file, or you switch between staged and unstaged
 changes.
 
 ### Markdown previews
@@ -127,27 +142,26 @@ your browser or `mailto:` links in your mail app.
 Only Markdown preview loads remote images. WebKit requests HTTPS images without a referrer and uses
 HTTPS for addresses that start with `//`. The image host can see the request.
 
-Each side resolves relative images from the document's folder in that version of the repository.
-Each version can show up to 16 images, with a total limit of 6 MiB for local files and 18 million
-pixels for local raster images. If an image cannot load, its alt text stays visible. GitIDK also
-shows the address when the Markdown renderer accepts it.
-
-Raw HTML is disabled. Preview requires WebAssembly and a full UTF-8 diff. Each version can contain
-up to 256 KiB and 5,000 lines. Very dense documents can also exceed the rendering limit. If
-rendering fails, GitIDK shows the source and hides **Preview Markdown** for this version of the
-diff.
+Each side resolves relative images from the document's folder in that version of the repository. If
+an image cannot load, its alt text stays visible (along with the address when accepted by the
+renderer). Raw HTML is disabled. Preview requires WebAssembly and a full UTF-8 diff; if rendering
+fails, GitIDK shows the source and hides **Preview Markdown** for that version.
 
 ### Image previews
 
-GitIDK shows the original PNG, JPEG, WebP, or AVIF file up to 3 MiB and 9 million pixels per
-version. Previewing a file leaves it and the Git index unchanged. If either version exceeds a limit,
-GitIDK skips the preview. Whole-file actions remain available.
+Previewing PNG, JPEG, WebP, AVIF, or GIF files leaves them and the Git index unchanged. If either
+version exceeds a limit, GitIDK skips the preview while keeping whole-file actions available.
 
-GitIDK passes the original GIF to WebKit for playback. The limit is 2 MiB and 2 million pixels.
+Full SVG diffs open as isolated images (external styles and resources may be missing). Press **⌘K**
+and choose **Show SVG source** to search or stage individual blocks, or **Preview SVG** to switch
+back. Compact diffs and SVGs that cannot render open as source.
 
-Full SVG diffs open as isolated images. External styles and resources may be missing. Press **⌘K**
-and choose **Show SVG source** to search or stage individual blocks when available. Choose **Preview
-SVG** to switch back. Compact diffs and SVGs that cannot render open as source.
+| Preview               | Limit per version                                                         |
+| --------------------- | ------------------------------------------------------------------------- |
+| PNG, JPEG, WebP, AVIF | 3 MiB, 9 million pixels                                                   |
+| GIF                   | 2 MiB, 2 million pixels                                                   |
+| Markdown              | 256 KiB, 5,000 lines                                                      |
+| Images in Markdown    | 16 images, 6 MiB of local files, 18 million pixels of local raster images |
 
 ### Partial staging
 
@@ -202,7 +216,7 @@ still running, you can quit again to exit. Check the remote before retrying an i
 
 ## Work with branches and remotes
 
-Click the branch name to switch to another local branch. If the last checkout in Git’s reflog points
+Click the branch name to switch to another local branch. If the last checkout in Git's reflog points
 to another local branch, it appears first with a **Previous** hint. To create a branch at the
 current `HEAD`, enter a new name and choose **Create and switch to**. Git carries over compatible
 local changes and stops if switching would overwrite them.
@@ -231,17 +245,17 @@ to clear the search. Use **↓** and **↑** to move between commits, then **Ent
 collapse one. Force push review always shows the unfiltered incoming history.
 
 Expand a commit to read its message and changed paths. A merge shows changes against its first
-parent. A root commit shows all added files. If Git’s path list exceeds 1 MiB, the message stays
+parent. A root commit shows all added files. If Git's path list exceeds 1 MiB, the message stays
 available and GitIDK leaves the list to the terminal. Copy the short hash, full hash, or full
 message, or choose **Create branch…** to make a local branch at that commit. Your current branch
 stays checked out. The new branch has no upstream.
 
 ### Correct the last commit
 
-Use the repository’s **…** menu or expand **HEAD** in history. Finish any Git operation first. Both
+Use the repository's **…** menu or expand **HEAD** in history. Finish any Git operation first. Both
 actions need a local branch and refuse a shallow boundary.
 
-- **Undo last commit…** moves the branch to the commit’s only parent. The changes combine with any
+- **Undo last commit…** moves the branch to the commit's only parent. The changes combine with any
   staged work. Your working files stay intact. GitIDK opens **Staged changes** and restores the
   commit message if the draft is empty. Root and merge commits cannot be undone here.
 - **Edit last commit message…** opens the full message in a separate editor. Choose **Save message**
@@ -281,17 +295,18 @@ cannot read your settings, it leaves the file untouched. Fix the file and reopen
 Install the macOS Command Line Tools, Bun and Node.js. See [package.json](package.json) for the
 toolchain versions. The image preview tests require Git 2.51 or later on `PATH`.
 
-Install the check tools, dependencies and Git hooks.
+Install the check tools, dependencies, and Git hooks:
 
 ```bash
 brew install actionlint clang-format cocogitto shellcheck
 bun ci
-bun run dev
 ```
 
+Run `bun dev` to build and start the app.
+
 Bun patches Pierre Diffs. When upgrading Pierre, check that Find jumps directly to a hidden match
-and that folding preserves literal hunk headers inside a line. Git adds a single LF before its “No
-newline” marker. The parser must preserve any preceding CR as file content.
+and that folding preserves literal hunk headers inside a line. Git adds a single LF before its "No
+newline" marker. The parser must preserve any preceding CR as file content.
 
 Run `bun check:static` for pre-commit checks or `bun check:static:fix` to apply fixes first. The
 first run downloads the Electrobun SDK. `bun check:all` also audits dependencies, runs the tests in
@@ -300,7 +315,7 @@ temporary repositories and builds the app. Use `bun check:fix` to apply fixes be
 `bun run test` runs only the tests and needs the SDK from an earlier check. UI tests open the
 production view in the system WebKit and connect it to the real main process.
 
-To build and open the app on Apple Silicon:
+To build and open the app on Apple silicon:
 
 ```bash
 bun run build
@@ -318,14 +333,12 @@ From a clean `main` checkout tracking `origin/main`, run:
 bun release:patch
 ```
 
-Use `bun release:minor` or `bun release:major` for a larger bump. Release It! updates
-`package.json`, commits the change and pushes the commit and annotated `vX.Y.Z` tag. CI checks the
-app and publishes the ZIP and generated release notes.
-
-CI opens a cask update PR in [`hu553in/homebrew-tap`](https://github.com/hu553in/homebrew-tap). Set
-the `HOMEBREW_TAP_TOKEN` Actions secret with **Contents** and **Pull requests** read/write access on
-the tap.
+Use `bun release:minor` or `bun release:major` for a larger bump. CI checks the app, publishes the
+ZIP and generated release notes, and opens a cask update PR in
+[`hu553in/homebrew-tap`](https://github.com/hu553in/homebrew-tap). Set the `HOMEBREW_TAP_TOKEN`
+Actions secret with **Contents** and **Pull requests** read/write access on the tap.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Packaged apps include `LICENSE` and `THIRD_PARTY_LICENSES.txt` in
+`Contents/Resources/app`.

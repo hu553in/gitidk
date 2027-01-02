@@ -1,13 +1,23 @@
 import { Add01Icon, Folder01Icon } from '@hugeicons/core-free-icons';
-import { QueryClientProvider, useMutation, useQueries, useQuery } from '@tanstack/react-query';
+import {
+  type MutationState,
+  partialMatchKey,
+  QueryClientProvider,
+  useMutation,
+  useMutationState,
+  useQueries,
+  useQuery,
+} from '@tanstack/react-query';
 import { Menu } from '@ui-sdk/react/menu';
 import { Resizable, ResizableHandle, ResizablePanel } from '@ui-sdk/react/resizable';
 import { useShortcut } from '@ui-sdk/react/shortcuts';
 import { Toolbar, ToolbarButton } from '@ui-sdk/react/toolbar';
 import {
+  Activity,
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -18,7 +28,7 @@ import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 
 import { labels } from '../labels';
-import type { Status, Update, Workspace } from '../model';
+import type { Action, Selection, Status, Update, Workspace } from '../model';
 import {
   clampSidebar,
   defaultFontSize,
@@ -33,15 +43,17 @@ import { ActionsMenu, menuController, More } from './ActionsMenu';
 import { api, client, message, refresh, send, signals, statusQuery } from './api';
 import { BranchDialog } from './BranchDialog';
 import { Icon, Loading, Problem, Tool, useDelayed } from './controls';
-import { DiffPane, type Viewer } from './Diff';
+import { DiffPane } from './Diff';
 import { zoomBlocked } from './diffView';
+import { type EditSession, FileEditor } from './FileEditor';
 import { HistoryDialog, type RepositoryDialog } from './HistoryDialog';
 import { useLayout } from './layout';
 import { sidebarFocusTarget, useOpenFile } from './openFile';
 import { type Callbacks, progressLabel, usePendingEdits, useProblems } from './operations';
 import { folds, Palette, type PaletteCommand, type ViewerMode } from './Palette';
 import { Chevron, Repository } from './Sidebar';
-import { dirty, leaf, parent, parentLabels, singleLineLabel } from './state';
+import { dirty, leaf, parent, parentLabels, singleLineLabel, survivingSide } from './state';
+import type { Viewer } from './zoom';
 import './style.css';
 
 function App() {
@@ -91,6 +103,7 @@ function Split({
   const pct = (sidebarWidth / space) * 100;
   const wide = space - sidebarWidth >= splitDiffMin;
   const detail = useMemo(() => renderDetail(wide), [renderDetail, wide]);
+  const clicked = useRef<HTMLButtonElement | null>(null);
 
   function commit(width: number) {
     if (width === preferred) return;
@@ -122,12 +135,15 @@ function Split({
         if (width !== start) commit(width);
       }}
       onClickCapture={event => {
-        if (
-          event.detail > 1 &&
-          event.target instanceof Element &&
-          event.target.closest('.file button, .move, .tool, .commit-row button')
-        )
+        const button = event.target instanceof Element ? event.target.closest('button') : null;
+        if (event.detail <= 1) {
+          clicked.current = button;
+          return;
+        }
+        if (button && button.dataset['repeat'] === undefined && button !== clicked.current) {
+          clicked.current = null;
           event.stopPropagation();
+        }
       }}
     >
       {sidebar}
@@ -156,11 +172,12 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
   }));
   const statusFor = (root: string) => entries[repos.indexOf(root)]?.status;
   const edits = usePendingEdits();
-  const { selected, file, select, reveal, advance } = useOpenFile(statusFor, edits);
+  const openFile = useOpenFile(statusFor, edits);
+  const { selected, file, editing, select, reveal, advance } = openFile;
   const { problems, report, dismiss, forget } = useProblems(statusFor, edits);
   const sidebar = useLayout();
   const [palette, setPalette] = useState(false);
-  const [dialog, show] = useState<
+  const [dialog, setDialog] = useState<
     RepositoryDialog | { mode: 'branches'; root: string; status: Status }
   >();
   const viewer = useRef<Viewer>(undefined);
@@ -174,6 +191,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [added, setAdded] = useState(new Set<string>());
   const settings = useMutation({
+    mutationKey: ['settings'],
     scope: { id: 'settings' },
     mutationFn: (change: Update) => api.update(change),
     onSuccess: (next, change) => {
@@ -182,8 +200,8 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
         for (const root of removed) {
           client.removeQueries({ queryKey: ['git', root] });
         }
-        select(sel => (sel && removed.has(sel.root) ? null : sel));
-        show(active => (active && removed.has(active.root) ? undefined : active));
+        openFile.forget(removed);
+        setDialog(active => (active && removed.has(active.root) ? undefined : active));
         forget(removed);
       }
       if ('toggle' in change && change.toggle === 'hide_clean_repos') setAdded(new Set());
@@ -198,6 +216,14 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
     onError: e => setNotice(message(e)),
   });
   const update = settings.mutate;
+  const pendingSettings = useMutationState<MutationState<unknown, Error, Update>>({
+    filters: { mutationKey: ['settings'], status: 'pending' },
+  });
+  const removing = new Set(
+    pendingSettings.flatMap(({ variables }) =>
+      variables && 'remove' in variables ? variables.remove : []
+    )
+  );
   const [fontSize, zoomFont] = useReducer(diffFontSize, workspace.fontSize ?? defaultFontSize);
   const lastSize = useRef(fontSize);
   useEffect(() => {
@@ -223,6 +249,86 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
     entry => added.has(entry.root) && !entry.isPending && !isVisible(entry)
   );
 
+  const activeEdit = useRef<EditSession | undefined>(editing);
+  const editDirty = useRef(false);
+  const editSaving = useRef(false);
+  const leaving = useRef(false);
+  const [confirmingLeave, setConfirmingLeave] = useState(false);
+  useLayoutEffect(() => {
+    activeEdit.current = editing;
+  }, [editing]);
+  const onEditDirty = useCallback((changed: boolean) => {
+    editDirty.current = changed;
+  }, []);
+  const onEditSaving = useCallback((saving: boolean) => {
+    editSaving.current = saving;
+  }, []);
+
+  function latestStatus(root: string) {
+    const state = client.getQueryState<Status>(statusQuery(root).queryKey);
+    return state ? (state.status === 'success' ? state.data : undefined) : statusFor(root);
+  }
+  function show(next: Selection | null) {
+    if (next) {
+      sidebar.expand(next.root, next.side);
+      reveal(next);
+      return;
+    }
+    if (selected) sidebarFocusTarget(selected.root)?.focus({ preventScroll: true });
+    select(null);
+  }
+  /** Ends an edit. Its focus moves to the diff. */
+  function endEdit(next: Selection | null) {
+    activeEdit.current = undefined;
+    editDirty.current = false;
+    editSaving.current = false;
+    show(next);
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body)
+        document.querySelector<HTMLElement>('.detail .diff-scroll')?.focus({ preventScroll: true });
+    });
+  }
+  async function leaveEdit(
+    session: EditSession,
+    next: Selection | null | (() => Selection | null),
+    stale = false
+  ) {
+    if (activeEdit.current !== session || editSaving.current || leaving.current) return false;
+    const resolveNext = () => (typeof next === 'function' ? next() : next);
+    if (!editDirty.current && !stale) {
+      endEdit(resolveNext());
+      return true;
+    }
+    leaving.current = true;
+    flushSync(() => setConfirmingLeave(true));
+    let left: boolean;
+    try {
+      left = await api.mayDiscard(stale);
+    } finally {
+      leaving.current = false;
+      flushSync(() => setConfirmingLeave(false));
+    }
+    if (!left || activeEdit.current !== session) return false;
+    endEdit(resolveNext());
+    return true;
+  }
+  async function removeRepos(list: string[]) {
+    const current = activeEdit.current;
+    if (current && list.includes(current.target.root) && !(await leaveEdit(current, null))) return;
+    update({ remove: list });
+  }
+  function finishSave(
+    session: EditSession,
+    action: Action,
+    before: Status,
+    after: Status | undefined
+  ) {
+    if (activeEdit.current !== session) return;
+    const next = after ? advance(action, before, after) : null;
+    endEdit(next ?? null);
+    return next;
+  }
+
   const callbacks: Callbacks = {
     undone: (root, draft) => {
       setDrafts(d => (d[root]?.trim() ? d : { ...d, [root]: draft }));
@@ -232,7 +338,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
       report(root, text, source);
       if (text) sidebar.expand(root);
     },
-    updated: advance,
+    updated: (action, before, after) => (after ? advance(action, before, after) : undefined),
   };
 
   function run(cmd: PaletteCommand, fromPalette = false) {
@@ -245,9 +351,15 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
       case 'resetZoom':
         if (fromPalette || !zoomBlocked()) viewer.current?.zoom?.(cmd);
         return;
-      case 'add':
-        update({ add: true });
+      case 'add': {
+        const adding = client.getMutationCache().find({
+          mutationKey: ['settings'],
+          status: 'pending',
+          predicate: ({ state }) => partialMatchKey([state.variables], [{ add: true }]),
+        });
+        if (!adding) update({ add: true });
         return;
+      }
       case 'refresh':
         void refresh();
         return;
@@ -374,7 +486,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                             root={root}
                             parentLabel={repoLabels?.get(root)}
                             showBranches={current =>
-                              show({ mode: 'branches', root, status: current })
+                              setDialog({ mode: 'branches', root, status: current })
                             }
                             status={status}
                             error={error?.message}
@@ -386,7 +498,9 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                             layout={panel}
                             tree={view.file_tree}
                             selected={selected?.root === root ? selected : null}
-                            select={select}
+                            select={next =>
+                              editing ? void leaveEdit(editing, next) : select(next)
+                            }
                             draft={drafts[root] ?? ''}
                             setDraft={(text, replacing) =>
                               setDrafts(d =>
@@ -410,11 +524,11 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
                 ))}
               </div>
               <ActionsMenu
-                show={show}
+                show={setDialog}
                 repos={repos}
                 notify={setNotice}
                 statusFor={statusFor}
-                remove={remove => update({ remove })}
+                remove={list => void removeRepos(list)}
                 callbacks={callbacks}
               />
             </Menu>
@@ -422,41 +536,72 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
         </ResizablePanel>
         {wide => (
           <ResizablePanel className='detail' minSize={`${diffMin}px`}>
-            {selected ? (
-              <DiffPane
-                selected={selected}
-                file={file}
-                statusFor={statusFor}
+            {editing && selected && (
+              <FileEditor
+                session={editing}
+                status={statusFor(selected.root) ?? editing.status}
                 fontSize={fontSize}
                 zoomFont={zoomFont}
                 setViewer={setViewer}
                 split={view.split_diff && wide}
                 wrap={view.wrap_lines}
-                collapsed={view.collapse_unchanged}
-                toggle={() => update({ toggle: 'collapse_unchanged' })}
-                switchSide={next => {
-                  sidebar.expand(next.root, next.side);
-                  reveal(next);
+                leaving={confirmingLeave}
+                onDirty={onEditDirty}
+                onSaving={onEditSaving}
+                cancel={stale =>
+                  leaveEdit(
+                    editing,
+                    () => survivingSide(latestStatus(selected.root), selected),
+                    stale
+                  )
+                }
+                close={() => leaveEdit(editing, null)}
+                callbacks={{
+                  ...callbacks,
+                  updated: (action, before, after) => finishSave(editing, action, before, after),
                 }}
-                close={() => {
-                  sidebarFocusTarget(selected.root)?.focus({ preventScroll: true });
-                  select(null);
-                }}
-                callbacks={callbacks}
-              />
-            ) : (
-              <Empty
-                count={repos.length}
-                loading={loading}
-                failed={failed}
-                changes={entries.reduce(
-                  (n, { status }) =>
-                    n + (status?.staged.length ?? 0) + (status?.changes.length ?? 0),
-                  0
-                )}
-                add={() => run('add')}
               />
             )}
+            <Activity mode={editing ? 'hidden' : 'visible'}>
+              {selected ? (
+                <DiffPane
+                  selected={selected}
+                  file={file}
+                  statusFor={statusFor}
+                  fontSize={fontSize}
+                  zoomFont={zoomFont}
+                  setViewer={setViewer}
+                  split={view.split_diff && wide}
+                  wrap={view.wrap_lines}
+                  collapsed={view.collapse_unchanged}
+                  toggle={() => update({ toggle: 'collapse_unchanged' })}
+                  switchSide={show}
+                  close={() => show(null)}
+                  removing={removing.has(selected.root)}
+                  startEdit={session => {
+                    if (removing.has(session.target.root) || leaving.current || activeEdit.current)
+                      return;
+                    activeEdit.current = session;
+                    editDirty.current = false;
+                    editSaving.current = false;
+                    openFile.startEdit(session);
+                  }}
+                  callbacks={callbacks}
+                />
+              ) : (
+                <Empty
+                  count={repos.length}
+                  loading={loading}
+                  failed={failed}
+                  changes={entries.reduce(
+                    (n, { status }) =>
+                      n + (status?.staged.length ?? 0) + (status?.changes.length ?? 0),
+                    0
+                  )}
+                  add={() => run('add')}
+                />
+              )}
+            </Activity>
           </ResizablePanel>
         )}
       </Split>
@@ -465,7 +610,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
           root={dialog.root}
           status={statusFor(dialog.root) ?? dialog.status}
           callbacks={callbacks}
-          close={() => show(undefined)}
+          close={() => setDialog(undefined)}
         />
       ) : (
         dialog && (
@@ -473,7 +618,7 @@ function WindowUI({ workspace }: { workspace: Workspace }) {
             {...dialog}
             current={statusFor(dialog.root)}
             callbacks={callbacks}
-            close={() => show(undefined)}
+            close={() => setDialog(undefined)}
           />
         )
       )}

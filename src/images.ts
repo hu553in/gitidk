@@ -7,7 +7,7 @@ import pLimit from 'p-limit';
 
 import { isSvg, localImagePath, maxMarkdownImages, maxPixels } from './media';
 import type { MarkdownImages, Patch, Target } from './model';
-import { checkDirectory, checkPath, checkRoot, maxPatch, run } from './repository';
+import { checkDirectory, checkPath, checkRoot, literalPath, maxPatch, run } from './repository';
 
 const maxImage = 3 * 1024 * 1024;
 const maxGif = 2 * 1024 * 1024;
@@ -154,7 +154,7 @@ async function comparison({ root, file, side }: Target, diff: string[]): Promise
   if (code === '?') {
     const others = await run(
       root,
-      ['ls-files', '-z', '--others', '--exclude-standard', '--', path],
+      ['ls-files', '-z', '--others', '--exclude-standard', '--', literalPath(path)],
       {
         maxBytes: maxPatch,
       }
@@ -166,9 +166,13 @@ async function comparison({ root, file, side }: Target, diff: string[]): Promise
   }
 
   const paths = oldPath ? [oldPath, path] : [path];
-  const raw = await run(root, [...diff, '--raw', '--no-abbrev', '-z', '--', ...paths], {
-    maxBytes: maxPatch,
-  });
+  const raw = await run(
+    root,
+    [...diff, '--raw', '--no-abbrev', '-z', '--', ...paths.map(literalPath)],
+    {
+      maxBytes: maxPatch,
+    }
+  );
   if (!raw) return;
   const [header, ...names] = raw.toString().split('\0');
   if (!header || !isDeepStrictEqual(names, [...paths, ''])) return;

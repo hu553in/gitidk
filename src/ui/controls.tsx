@@ -4,6 +4,7 @@ import {
   Cancel01Icon,
   Copy01Icon,
   Delete02Icon,
+  Edit02Icon,
   MinusSignIcon,
   RepositoryIcon,
   Undo02Icon,
@@ -11,11 +12,18 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react';
 import { createFileTreeIconResolver } from '@pierre/trees';
 import { isComposing } from '@ui-sdk/core';
-import { type ComponentProps, type KeyboardEvent, useEffect, useState } from 'react';
+import {
+  type ComponentProps,
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useState,
+} from 'react';
 
 import { labels } from '../labels';
 import { type Side, type Target, trackedDiscardCandidate } from '../model';
 import { send } from './api';
+import { leaf, parent, singleLineLabel } from './state';
 export type Glyph = ComponentProps<typeof HugeiconsIcon>['icon'];
 export function Icon({
   icon,
@@ -132,6 +140,11 @@ export function FileIcon({ path }: { path: string }) {
   );
 }
 export type FileState = Side | 'conflict';
+const stateIcons: Partial<Record<FileState | 'editing', Glyph>> = {
+  staged: Add01Icon,
+  conflict: Alert02Icon,
+  editing: Edit02Icon,
+};
 export function StateMark({
   state,
   title,
@@ -139,18 +152,17 @@ export function StateMark({
   onClick,
   disabled,
 }: {
-  state: FileState;
+  state: FileState | 'editing';
   title: string;
   label?: string;
   onClick?: ComponentProps<'button'>['onClick'];
   disabled?: boolean;
 }) {
   const props = { 'data-state': state, title, 'aria-label': title };
+  const icon = stateIcons[state];
   const content = (
     <>
-      {state !== 'changes' && (
-        <Icon icon={state === 'staged' ? Add01Icon : Alert02Icon} size={12} />
-      )}
+      {icon && <Icon icon={icon} size={12} />}
       {label && <span>{label}</span>}
     </>
   );
@@ -172,6 +184,42 @@ export function StateMark({
     </span>
   );
 }
+export function FileHeader({
+  root,
+  path,
+  mark,
+  close,
+  closeDisabled = false,
+  children,
+}: {
+  root: string;
+  path: string;
+  mark: ComponentProps<typeof StateMark>;
+  close: () => void;
+  closeDisabled?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <header className='file-header electrobun-webkit-app-region-drag'>
+      <FileIcon path={path} />
+      <strong className='truncate' title={path}>
+        {singleLineLabel(leaf(path))}
+      </strong>
+      <span className='crumb truncate' title={root}>
+        {singleLineLabel([leaf(root), parent(path)].filter(Boolean).join(' / '))}
+      </span>
+      <StateMark {...mark} />
+      <Tool
+        className='electrobun-webkit-app-region-no-drag'
+        icon={Cancel01Icon}
+        label='Close diff'
+        disabled={closeDisabled}
+        onClick={close}
+      />
+      <div className='header-tools electrobun-webkit-app-region-no-drag'>{children}</div>
+    </header>
+  );
+}
 export type Actions = {
   busy: boolean;
   move: (target: Target) => void;
@@ -181,10 +229,12 @@ export function FileTools({
   target,
   actions,
   header = false,
+  edit,
 }: {
   target: Target;
   actions: Actions;
   header?: boolean;
+  edit?: { reason?: string; start: () => void } | undefined;
 }) {
   const { file, side } = target;
   const stage = side === 'changes';
@@ -202,6 +252,15 @@ export function FileTools({
           className='destructive'
           disabled={blocked}
           onClick={() => actions.discard(target)}
+        />
+      )}
+      {edit && (
+        <Tool
+          label='Edit file'
+          title={edit.reason ?? 'Edit file'}
+          icon={Edit02Icon}
+          disabled={actions.busy || !!edit.reason}
+          onClick={edit.start}
         />
       )}
       {header ? (

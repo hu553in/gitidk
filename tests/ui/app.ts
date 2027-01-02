@@ -12,7 +12,10 @@ import type { HostMessage, HostReply } from './native';
 type Method = keyof Bridge['bun']['requests'];
 type Request = { type: 'request'; id: number; method: Method; params: unknown };
 type Packet =
-  Request | { type: 'response'; id: number } | { type: 'message'; id: string; payload?: unknown };
+  | Request
+  | { type: 'response'; id: number; success?: boolean; payload?: unknown; error?: string }
+  | { type: 'message'; id: string; payload?: unknown }
+  | { type: 'flush'; id: number };
 type Hold = {
   matches: (request: Request) => boolean;
   held: () => void;
@@ -93,8 +96,16 @@ export async function launch(
   resources.defer(() => rm(home, { recursive: true, force: true }));
   const repo = await createRepo(join(home, 'Harbor'));
   const pending = new Set<number>();
+  const direct = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+  >();
+  const flushes = new Map<number, () => void>();
+  let directId = 1_000_000;
   const holds = new Set<Hold>();
   const dialogs: string[] = [];
+  const dialogButtons: string[][] = [];
+  const hostEvents = { quits: 0, closed: 0 };
   const ready = Promise.withResolvers<void>();
   let answer = 0;
   let socket: Bun.ServerWebSocket | undefined;
@@ -150,11 +161,29 @@ export async function launch(
       }
       if ('dialog' in message) {
         dialogs.push(message.dialog.message);
+        dialogButtons.push(message.dialog.buttons);
         toHost({ response: answer });
         return;
       }
+      if ('quit' in message) {
+        hostEvents.quits++;
+        return;
+      }
+      if ('closed' in message) {
+        hostEvents.closed++;
+        return;
+      }
       const packet = message.packet as Packet;
-      if (packet.type === 'response') pending.delete(packet.id);
+      if (packet.type === 'response') {
+        const waiter = direct.get(packet.id);
+        if (waiter) {
+          direct.delete(packet.id);
+          if (packet.success === false) waiter.reject(new Error(packet.error ?? 'RPC error'));
+          else waiter.resolve(packet.payload);
+          return;
+        }
+        pending.delete(packet.id);
+      }
       toPage(packet);
     },
   });
@@ -180,6 +209,11 @@ export async function launch(
       },
       message(_, text) {
         const packet = JSON.parse(String(text)) as Packet;
+        if (packet.type === 'flush') {
+          flushes.get(packet.id)?.();
+          flushes.delete(packet.id);
+          return;
+        }
         if (packet.type !== 'request') {
           toHost({ packet });
           return;
@@ -264,12 +298,32 @@ export async function launch(
     repo,
     home,
     dialogs,
+    dialogButtons,
+    hostEvents,
     run,
     shows,
     find,
     settle,
-    confirmDialogs() {
-      answer = 1;
+    confirmDialogs(yes = true) {
+      answer = yes ? 1 : 0;
+    },
+    /** Flushes pending page-to-host messages before delivering the native host event. */
+    async emit(event: 'before-quit' | 'will-close') {
+      const id = ++directId;
+      const { promise, resolve: flushed } = Promise.withResolvers<void>();
+      flushes.set(id, flushed);
+      await page.evaluate(
+        `window.__electrobunHostBridge.postMessage(${JSON.stringify(JSON.stringify({ type: 'flush', id }))})`
+      );
+      await promise;
+      toHost({ event });
+    },
+    call<M extends Method>(method: M, params: Bridge['bun']['requests'][M]['params']) {
+      const id = ++directId;
+      const { promise, resolve: done, reject } = Promise.withResolvers<unknown>();
+      direct.set(id, { resolve: done, reject });
+      toHost({ packet: { type: 'request', id, method, params } });
+      return promise as Promise<Bridge['bun']['requests'][M]['response']>;
     },
     hold,
     command,

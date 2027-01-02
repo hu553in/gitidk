@@ -14,7 +14,11 @@ import { fileEdit, type ProblemSource, recovered, replaces, type RepoProblem, re
 export interface Callbacks {
   undone: (root: string, message: string) => void;
   /** Returns the file where work continues. */
-  updated: (action: Action, before: Status, after: Status) => Selection | null | undefined;
+  updated: (
+    action: Action,
+    before: Status,
+    after: Status | undefined
+  ) => Selection | null | undefined;
   notify: (root: string, text: string | undefined, source?: ProblemSource) => void;
 }
 
@@ -105,6 +109,7 @@ export function useOperations(
 ) {
   const key = ['edit', root];
   const busy = useIsMutating({ mutationKey: key }) > 0;
+  const active = () => client.isMutating({ mutationKey: key }) > 0;
   const revision = rev(status);
   const edit = useMutation({
     mutationKey: key,
@@ -133,8 +138,9 @@ export function useOperations(
       await refresh(root);
       const state = client.getQueryState<Status>(statusQuery(root).queryKey);
       const current = state?.status === 'success' ? state.data : undefined;
+      const saved = action.kind === 'save' && !error && !result?.stale;
       const next =
-        before && current && !error
+        before && !error && !result?.stale && (current || saved)
           ? before.updated(action, before.status, current)
           : fileEdit(action)?.first;
       before?.restoreFocus?.(
@@ -144,7 +150,11 @@ export function useOperations(
       );
     },
   });
+  const run: typeof edit.mutate = (action, options) => {
+    if (!active()) edit.mutate(action, options);
+  };
   function commit(text: string, push: boolean, clear: () => void) {
+    if (active()) return;
     void edit
       .mutateAsync({ kind: 'commit', root, revision, message: text, files: status.staged, push })
       .then(clear, () => {});
@@ -155,10 +165,13 @@ export function useOperations(
     error: edit.error,
     dismissError: edit.reset,
     commit,
-    push: () => edit.mutate({ kind: 'push', root, revision }),
-    run: edit.mutate,
-    move: ({ side, file }: Target) =>
-      edit.mutate({ kind: 'files', root, revision, side, files: [file] }),
-    discard: (target: Target) => edit.mutate({ kind: 'discard', revision, target }),
+    push: () => run({ kind: 'push', root, revision }),
+    run,
+    save: (target: Target, original: string, text: string) =>
+      active()
+        ? Promise.resolve(undefined)
+        : edit.mutateAsync({ kind: 'save', revision, target, original, text }),
+    move: ({ side, file }: Target) => run({ kind: 'files', root, revision, side, files: [file] }),
+    discard: (target: Target) => run({ kind: 'discard', revision, target }),
   };
 }

@@ -26,11 +26,23 @@ export function renamedSelection(status: Status, selected: Selection): Selection
   return rename ? { ...selected, path: rename.path } : null;
 }
 
+/** The same file where it still has changes, on its own side first. */
+export function survivingSide(status: Status | undefined, selected: Selection): Selection | null {
+  if (!status) return null;
+  if (fileOf(status, selected)) return selected;
+  const other: Selection = { ...selected, side: selected.side === 'staged' ? 'changes' : 'staged' };
+  return fileOf(status, other) ? other : null;
+}
+
 export type ProblemSource = Pick<Action, 'kind' | 'revision'> | { kind: 'review' | 'other' };
 export type RepoProblem = ProblemSource & { root: string; text: string };
 
 const isFileEdit = ({ kind }: ProblemSource) =>
-  kind === 'files' || kind === 'region' || kind === 'discard' || kind === 'discardTracked';
+  kind === 'files' ||
+  kind === 'region' ||
+  kind === 'discard' ||
+  kind === 'discardTracked' ||
+  kind === 'save';
 /** A new result replaces an earlier problem of the same kind. All file edits count as one kind. */
 export const replaces = (next: ProblemSource, problem: ProblemSource) =>
   next.kind === problem.kind || (isFileEdit(next) && isFileEdit(problem));
@@ -50,7 +62,7 @@ export function recovered(problem: ProblemSource, status: Status | undefined) {
       status.ahead === 0 &&
       status.behind === 0
     );
-  return isFileEdit(problem) && !dirty(status);
+  return kind !== 'save' && isFileEdit(problem) && !dirty(status);
 }
 
 export type TreeEntry =
